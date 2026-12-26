@@ -1,0 +1,716 @@
+/* 着序在线协作层：实时共同编辑、意见、邀请链接、每次修改生成完整版本。
+   页面界面仍是原来的七步向导，本文件只增加在线功能。 */
+(() => {
+  "use strict";
+
+  const cfg = window.ZX_CONFIG || {};
+  const configured = Boolean(cfg.supabaseUrl && cfg.supabaseAnonKey && window.supabase);
+  const STEP_IDS = ["style", "script", "materials", "aiImages", "keyShot", "audio", "output"];
+  const ACTOR_KEY = "zx_video_actor_v1";
+  const localOfflineSave = saveState;
+  const originalRender = render;
+
+  let client = null;
+  let channel = null;
+  let onlineActive = false;
+  let roomId = "";
+  let editKey = "";
+  let projectTitle = "视频制作项目";
+  let actor = localStorage.getItem(ACTOR_KEY) || "";
+  let version = 0;
+  let latestState = { answers: {}, comments: [], documents: [] };
+  let cloudAnswers = {};
+  let connected = false;
+  let syncRunning = false;
+  let refreshing = false;
+  let applyingRemote = false;
+  let drawerKind = "";
+  let versionCache = null;
+  let pollTimer = null;
+  let retryTimer = null;
+  let presenceMembers = [];
+  let commentSending = false;
+
+  const ui = {};
+
+  function safeText(value) {
+    return String(value ?? "").replace(/[&<>'"]/g, c => ({
+      "&": "&amp;", "<": "&lt;", ">": "&gt;", "'": "&#39;", "\"": "&quot;"
+    }[c]));
+  }
+
+  function toastOnline(message) {
+    let el = document.getElementById("zxToast");
+    if (!el) {
+      el = document.createElement("div");
+      el.id = "zxToast";
+      el.className = "zx-toast";
+      el.setAttribute("role", "status");
+      document.body.appendChild(el);
+    }
+    el.textContent = message;
+    el.classList.add("show");
+    clearTimeout(el._timer);
+    el._timer = setTimeout(() => el.classList.remove("show"), 2600);
+  }
+
+  function uid(prefix = "") {
+    if (window.crypto && crypto.randomUUID) return prefix + crypto.randomUUID();
+    return prefix + Date.now().toString(36) + Math.random().toString(36).slice(2, 12);
+  }
+
+  function randomToken(length = 28) {
+    const alphabet = "abcdefghijkmnpqrstuvwxyz23456789";
+    const bytes = new Uint8Array(length);
+    crypto.getRandomValues(bytes);
+    return Array.from(bytes, b => alphabet[b % alphabet.length]).join("");
+  }
+
+  function parseInvite(text) {
+    const raw = String(text || "").trim();
+    if (!raw) return null;
+    try {
+      if (/^https?:\/\//i.test(raw)) {
+        const u = new URL(raw);
+        const p = new URLSearchParams(u.hash.replace(/^#/, ""));
+        const room = p.get("room") || "";
+        const key = p.get("key") || "";
+        return /^[a-z0-9-]{6,40}$/.test(room) && key.length >= 16 ? { room, key } : null;
+      }
+      const normalized = raw.replace(/^#/, "").replace(/^\?/, "");
+      const p = new URLSearchParams(normalized.includes("=") ? normalized : "room=" + normalized);
+      const room = p.get("room") || "";
+      const key = p.get("key") || "";
+      return /^[a-z0-9-]{6,40}$/.test(room) && key.length >= 16 ? { room, key } : null;
+    } catch (_) {
+      return null;
+    }
+  }
+
+  function inviteUrl(room = roomId, key = editKey) {
+    return location.href.split("#")[0] + "#room=" + encodeURIComponent(room) + "&key=" + encodeURIComponent(key);
+  }
+
+  function firstMissingStep() {
+    const i = STEP_IDS.findIndex(id => !state.answers[id]);
+    return i === -1 ? 7 : i;
+  }
+
+  function syncFurthestFromAnswers() {
+    let f = 0;
+    while (f < 7 && state.answers[STEP_IDS[f]]) f++;
+    state.furthest = Math.max(state.furthest || 0, f);
+    if (f === 7) state.furthest = 7;
+  }
+
+  function injectMarkup() {
+    const header = document.querySelector(".app header");
+    const bar = document.createElement("div");
+    bar.className = "zx-online-bar";
+    bar.innerHTML = `
+      <div class="zx-online-left">
+        <span class="zx-sync-pill offline" id="zxSyncPill"><span class="zx-sync-dot"></span><span id="zxSyncText">正在连接</span></span>
+        <span class="zx-who" id="zxWho"></span>
+        <span class="zx-presence" id="zxPresence" title="当前在线"></span>
+      </div>
+      <div class="zx-online-actions">
+        <button type="button" class="zx-online-btn" id="zxCommentsBtn">意见<span class="zx-count" id="zxCommentCount">0</span></button>
+        <button type="button" class="zx-online-btn" id="zxHistoryBtn">备份历史</button>
+        <button type="button" class="zx-online-btn gold" id="zxInviteBtn">邀请同事</button>
+        <button type="button" class="zx-online-btn" id="zxNameBtn">改名</button>
+      </div>`;
+    header.insertAdjacentElement("afterend", bar);
+    document.body.insertAdjacentHTML("beforeend", `
+      <div class="zx-drawer-backdrop" id="zxDrawerBackdrop"></div>
+      <aside class="zx-drawer" id="zxDrawer" aria-hidden="true">
+        <div class="zx-drawer-head">
+          <div><div class="zx-drawer-kicker" id="zxDrawerKicker">团队协作</div><h2 id="zxDrawerTitle">意见</h2></div>
+          <button type="button" class="zx-close" id="zxDrawerClose" aria-label="关闭">×</button>
+        </div>
+        <div class="zx-drawer-body" id="zxDrawerBody"></div>
+        <div class="zx-drawer-foot" id="zxDrawerFoot"></div>
+      </aside>
+      <div class="zx-modal-backdrop" id="zxModalBackdrop" hidden><div class="zx-modal" id="zxModal" role="dialog" aria-modal="true"></div></div>`);
+    ui.pill = document.getElementById("zxSyncPill");
+    ui.syncText = document.getElementById("zxSyncText");
+    ui.who = document.getElementById("zxWho");
+    ui.presence = document.getElementById("zxPresence");
+    ui.commentCount = document.getElementById("zxCommentCount");
+    ui.drawer = document.getElementById("zxDrawer");
+    ui.drawerBackdrop = document.getElementById("zxDrawerBackdrop");
+    ui.drawerKicker = document.getElementById("zxDrawerKicker");
+    ui.drawerTitle = document.getElementById("zxDrawerTitle");
+    ui.drawerBody = document.getElementById("zxDrawerBody");
+    ui.drawerFoot = document.getElementById("zxDrawerFoot");
+    ui.modalBackdrop = document.getElementById("zxModalBackdrop");
+    ui.modal = document.getElementById("zxModal");
+
+    document.getElementById("zxCommentsBtn").addEventListener("click", () => openDrawer("comments"));
+    document.getElementById("zxHistoryBtn").addEventListener("click", () => openDrawer("history"));
+    document.getElementById("zxInviteBtn").addEventListener("click", showInviteModal);
+    document.getElementById("zxNameBtn").addEventListener("click", () => showIdentity(actor, "修改显示名字", name => {
+      actor = name;
+      localStorage.setItem(ACTOR_KEY, actor);
+      renderOnlineBar();
+      if (channel && connected) channel.track({ actor, at: Date.now() });
+      toastOnline("显示名字已改为：" + actor);
+    }));
+    document.getElementById("zxDrawerClose").addEventListener("click", closeDrawer);
+    ui.drawerBackdrop.addEventListener("click", closeDrawer);
+  }
+
+  function setSync(mode, text) {
+    if (!ui.pill) return;
+    ui.pill.classList.remove("saving", "offline");
+    if (mode !== "ok") ui.pill.classList.add(mode);
+    ui.syncText.textContent = text;
+  }
+
+  function unresolvedCount() {
+    return (latestState.comments || []).filter(c => !c.resolved).length;
+  }
+
+  function renderOnlineBar() {
+    if (!ui.who) return;
+    ui.who.textContent = actor ? actor + " · 可编辑" : "";
+    ui.commentCount.textContent = String(unresolvedCount());
+    const members = [];
+    presenceMembers.forEach(p => { if (p.actor && !members.includes(p.actor)) members.push(p.actor); });
+    if (actor && !members.includes(actor)) members.push(actor);
+    ui.presence.innerHTML = members.slice(0, 6).map(n => `<span class="zx-avatar" title="${safeText(n)} 在线">${safeText(n.slice(0, 1))}</span>`).join("");
+    ui.presence.title = members.length ? "当前在线：" + members.join("、") : "当前在线";
+  }
+
+  function showModal(html) {
+    ui.modal.innerHTML = html;
+    ui.modalBackdrop.hidden = false;
+    setTimeout(() => {
+      const focus = ui.modal.querySelector("[autofocus]");
+      if (focus) { focus.focus(); if (focus.select) focus.select(); }
+    }, 30);
+  }
+
+  function hideModal() {
+    ui.modalBackdrop.hidden = true;
+    ui.modal.innerHTML = "";
+  }
+
+  function showIdentity(prefill, title, onDone, onCancel) {
+    showModal(`
+      <div class="zx-modal-mark">着</div>
+      <h2>${safeText(title || "先告诉大家你是谁")}</h2>
+      <p>名字只用于显示是谁修改的、谁提的意见，不需要密码，也不是登录账号。</p>
+      <label class="zx-field"><span>你的显示名字</span><input class="zx-input" id="zxActorInput" maxlength="20" autocomplete="name" value="${safeText(prefill || "")}" placeholder="例如：着序主理人／小王" autofocus></label>
+      <div class="zx-error" id="zxActorError"></div>
+      <div class="zx-modal-actions">
+        <button type="button" class="zx-online-btn" id="zxActorCancel" ${onCancel ? "" : "style=\"visibility:hidden\""}>返回</button>
+        <button type="button" class="zx-online-btn primary" id="zxActorOk">确定</button>
+      </div>`);
+    const input = document.getElementById("zxActorInput");
+    const confirmName = () => {
+      const name = input.value.trim().replace(/\s+/g, " ");
+      if (!name) {
+        const err = document.getElementById("zxActorError");
+        err.textContent = "请先输入名字。";
+        err.classList.add("show");
+        input.focus();
+        return;
+      }
+      if (name.length > 20) {
+        document.getElementById("zxActorError").textContent = "名字请控制在20个字以内。";
+        document.getElementById("zxActorError").classList.add("show");
+        return;
+      }
+      actor = name;
+      localStorage.setItem(ACTOR_KEY, actor);
+      hideModal();
+      onDone(actor);
+    };
+    document.getElementById("zxActorOk").addEventListener("click", confirmName);
+    input.addEventListener("keydown", e => { if (e.key === "Enter") confirmName(); });
+    const cancel = document.getElementById("zxActorCancel");
+    cancel.addEventListener("click", () => { hideModal(); if (onCancel) onCancel(); });
+  }
+
+  function showLobby(message = "") {
+    if (!configured) {
+      showModal(`
+        <div class="zx-modal-mark">着</div><h2>在线同步还没有接通</h2>
+        <p>当前文件仍可离线使用，但共同编辑需要发布时配置免费实时数据库。此提示只会出现在尚未完成部署的版本。</p>
+        <div class="zx-modal-actions"><span></span><button type="button" class="zx-online-btn primary" onclick="document.getElementById('zxModalBackdrop').hidden=true">先用离线版</button></div>`);
+      return;
+    }
+    showModal(`
+      <div class="zx-modal-mark">着</div>
+      <h2>着序视频制作室</h2>
+      <p>内部协作工具。你和同事权限相同，可以一起选择七步流程、提意见、查看和恢复每一次修改。</p>
+      <label class="zx-field"><span>新项目名称</span><input class="zx-input" id="zxProjectTitle" maxlength="60" value="ZS-001 着序短视频制作" autofocus></label>
+      <button type="button" class="zx-online-btn primary" id="zxCreateBtn" style="width:100%;margin-top:12px;padding:12px">新建共同制作项目</button>
+      <div style="display:flex;align-items:center;gap:10px;margin:20px 0 2px;color:#8a887c;font-size:12px"><span style="flex:1;height:1px;background:#e0d7c4"></span>或者加入已有项目<span style="flex:1;height:1px;background:#e0d7c4"></span></div>
+      <label class="zx-field"><span>粘贴同事发来的邀请链接</span><div class="zx-join-row"><input class="zx-input" id="zxJoinInput" placeholder="https://…/#room=…&key=…"><button type="button" class="zx-online-btn" id="zxJoinBtn">加入</button></div></label>
+      <div class="zx-error ${message ? "show" : ""}" id="zxLobbyError">${safeText(message)}</div>
+      <p class="zx-modal-note">邀请链接就是共同编辑凭证，只发给内部同事。每次选择都会自动生成不可覆盖的备份版本。</p>`);
+    document.getElementById("zxCreateBtn").addEventListener("click", () => {
+      const title = document.getElementById("zxProjectTitle").value.trim() || "未命名视频";
+      const pending = { room: "zs-" + randomToken(10), key: randomToken(30), title, isNew: true };
+      showIdentity(actor, "开始前填写你的名字", name => { actor = name; connectProject(pending); });
+    });
+    document.getElementById("zxJoinBtn").addEventListener("click", joinFromInput);
+    document.getElementById("zxJoinInput").addEventListener("keydown", e => { if (e.key === "Enter") joinFromInput(); });
+  }
+
+  function joinFromInput() {
+    const parsed = parseInvite(document.getElementById("zxJoinInput").value);
+    const err = document.getElementById("zxLobbyError");
+    if (!parsed) {
+      err.textContent = "这不像完整的邀请链接。请让同事点网页右上角“邀请同事”，把整段链接发给你。";
+      err.classList.add("show");
+      return;
+    }
+    showIdentity(actor, "加入前填写你的名字", name => connectProject({ ...parsed, isNew: false }, true));
+  }
+
+  function friendlyError(error) {
+    const msg = String(error && error.message || error || "");
+    if (msg.includes("ZX_INVALID_KEY")) return "邀请链接无效或已经过期。";
+    if (msg.includes("ZX_PROJECT_EXISTS")) return "这个项目编号已被使用，请重新新建。";
+    if (msg.includes("Failed to fetch") || msg.includes("NetworkError")) return "网络连接失败，请稍后重试。";
+    return "操作没有成功：" + msg.slice(0, 180);
+  }
+
+  async function rpc(name, args) {
+    const { data, error } = await client.rpc(name, args);
+    if (error) throw error;
+    return data;
+  }
+
+  async function connectProject(pending, joining = false) {
+    roomId = pending.room;
+    editKey = pending.key;
+    projectTitle = pending.title || projectTitle;
+    if (!client) client = supabase.createClient(cfg.supabaseUrl, cfg.supabaseAnonKey, {
+      auth: { persistSession: false, autoRefreshToken: false, detectSessionInUrl: false },
+      realtime: { params: { eventsPerSecond: 8 } }
+    });
+    setSync("saving", "正在进入项目");
+    try {
+      const data = pending.isNew
+        ? await rpc("zx_create_project", { p_project_id: roomId, p_title: projectTitle, p_edit_key: editKey, p_actor: actor })
+        : await rpc("zx_get_project", { p_project_id: roomId, p_edit_key: editKey });
+      projectTitle = data.title || projectTitle;
+      onlineActive = true;
+      history.replaceState(null, "", inviteUrl());
+      document.title = projectTitle + "｜着序视频制作室";
+      applyRemote(data, true);
+      subscribeRealtime();
+      setSync("ok", "已同步 · V" + version);
+      if (joining) toastOnline("已加入共同编辑，修改会实时同步");
+      if (pollTimer) clearInterval(pollTimer);
+      pollTimer = setInterval(() => { if (onlineActive && !syncRunning) refreshProject(); }, 8000);
+    } catch (error) {
+      onlineActive = false;
+      setSync("offline", "连接失败");
+      showLobby(friendlyError(error));
+    }
+  }
+
+  function subscribeRealtime() {
+    if (channel) { client.removeChannel(channel); channel = null; }
+    channel = client.channel("zx-video-room-" + roomId, {
+      config: { broadcast: { self: false }, presence: { key: actor + "-" + randomToken(5) } }
+    });
+    channel
+      .on("broadcast", { event: "changed" }, () => { refreshProject(); })
+      .on("presence", { event: "sync" }, () => {
+        const values = Object.values(channel.presenceState()).flat();
+        presenceMembers = values.map(v => ({ actor: v.actor || "" }));
+        renderOnlineBar();
+      })
+      .subscribe(status => {
+        connected = status === "SUBSCRIBED";
+        if (connected) {
+          channel.track({ actor, online_at: new Date().toISOString() });
+          if (!syncRunning) setSync("ok", "已同步 · V" + version);
+          if (retryTimer) { clearTimeout(retryTimer); retryTimer = null; }
+          processAnswerSync();
+        } else if (status === "CHANNEL_ERROR" || status === "TIMED_OUT") {
+          setSync("offline", "连接中断");
+        }
+      });
+  }
+
+  function announceChange() {
+    if (channel && connected) channel.send({ type: "broadcast", event: "changed", payload: { version, at: Date.now() } });
+  }
+
+  function applyRemote(data, initial = false) {
+    const remoteState = data && data.state ? data.state : {};
+    const remoteAnswers = remoteState.answers && typeof remoteState.answers === "object" ? remoteState.answers : {};
+    const pendingFields = initial || !onlineActive
+      ? []
+      : STEP_IDS.filter(id => (state.answers[id] ?? null) !== (cloudAnswers[id] ?? null));
+
+    version = Number(data.version) || 0;
+    projectTitle = data.title || projectTitle;
+    latestState = {
+      answers: remoteAnswers,
+      comments: Array.isArray(remoteState.comments) ? remoteState.comments : [],
+      documents: Array.isArray(remoteState.documents) ? remoteState.documents : []
+    };
+    cloudAnswers = { ...remoteAnswers };
+
+    applyingRemote = true;
+    const nextAnswers = { ...remoteAnswers };
+    pendingFields.forEach(id => { if (state.answers[id] !== undefined) nextAnswers[id] = state.answers[id]; });
+    state.answers = nextAnswers;
+    if (initial) {
+      state.current = firstMissingStep();
+      state.furthest = 0;
+      syncFurthestFromAnswers();
+    } else {
+      syncFurthestFromAnswers();
+      if (state.current >= 7 && firstMissingStep() < 7) state.current = firstMissingStep();
+    }
+    originalRender();
+    applyingRemote = false;
+
+    if (ui.syncText) {
+      setSync("ok", "已同步 · V" + version);
+      renderOnlineBar();
+      document.title = projectTitle + "｜着序视频制作室";
+    }
+    refreshOpenDrawer();
+  }
+
+  async function refreshProject() {
+    if (!onlineActive || refreshing) return;
+    refreshing = true;
+    try {
+      const data = await rpc("zx_get_project", { p_project_id: roomId, p_edit_key: editKey });
+      if (Number(data.version) > version) applyRemote(data);
+      else if (!syncRunning) setSync(connected ? "ok" : "offline", connected ? "已同步 · V" + version : "正在重连");
+    } catch (error) {
+      connected = false;
+      setSync("offline", "网络中断，修改已暂存在本机");
+    } finally {
+      refreshing = false;
+    }
+  }
+
+  function nextPendingField() {
+    return STEP_IDS.find(id => (state.answers[id] ?? null) !== (cloudAnswers[id] ?? null));
+  }
+
+  async function processAnswerSync() {
+    if (!onlineActive || syncRunning) return;
+    syncRunning = true;
+    try {
+      let field;
+      while ((field = nextPendingField())) {
+        const value = state.answers[field];
+        setSync("saving", "正在保存修改");
+        try {
+          const data = await rpc("zx_apply", {
+            p_project_id: roomId,
+            p_edit_key: editKey,
+            p_actor: actor,
+            p_action: "set_answer",
+            p_payload: { field, value },
+            p_summary: answerSummary(field, value)
+          });
+          cloudAnswers[field] = value;
+          version = Number(data.version) || version;
+          latestState = data.state || latestState;
+          projectTitle = data.title || projectTitle;
+          setSync("ok", "已保存 · V" + version);
+          announceChange();
+          renderOnlineBar();
+          if (drawerKind === "history") loadVersionsAndRender(false);
+        } catch (error) {
+          if (String(error.message || "").includes("ZX_INVALID_KEY")) {
+            onlineActive = false;
+            setSync("offline", "邀请链接已失效");
+            toastOnline("邀请链接无效，无法保存这次修改。");
+          } else {
+            connected = false;
+            setSync("offline", "网络中断，修改已暂存在本机");
+            if (!retryTimer) retryTimer = setTimeout(() => { retryTimer = null; processAnswerSync(); }, 3500);
+          }
+          break;
+        }
+      }
+      if (onlineActive && !nextPendingField() && connected) setSync("ok", "已同步 · V" + version);
+    } finally {
+      syncRunning = false;
+    }
+  }
+
+  function answerSummary(field, value) {
+    const stepIndex = steps.findIndex(s => s.id === field);
+    const step = steps[stepIndex];
+    let label = value;
+    try {
+      const opts = optionList(stepIndex);
+      const chosen = opts.find(o => o.value === value);
+      if (chosen) label = chosen.title;
+    } catch (_) {}
+    return "第" + step.num + "步「" + step.short + "」改为：" + label;
+  }
+
+  // 接管原有的自动保存函数：本地仍缓存一份；在线模式把每一个答案修改写入云端版本。
+  saveState = function onlineSaveState() {
+    localOfflineSave();
+    if (!onlineActive || applyingRemote) return;
+    if (nextPendingField()) processAnswerSync();
+  };
+
+  render = function onlineRender() {
+    originalRender();
+    renderOnlineBar();
+    refreshOpenDrawer();
+  };
+
+  function openDrawer(kind) {
+    drawerKind = kind;
+    ui.drawer.classList.add("open");
+    ui.drawer.setAttribute("aria-hidden", "false");
+    ui.drawerBackdrop.classList.add("open");
+    refreshOpenDrawer(true);
+  }
+
+  function closeDrawer() {
+    drawerKind = "";
+    ui.drawer.classList.remove("open");
+    ui.drawer.setAttribute("aria-hidden", "true");
+    ui.drawerBackdrop.classList.remove("open");
+  }
+
+  function refreshOpenDrawer(force = false) {
+    if (!drawerKind) return;
+    if (drawerKind === "comments") renderComments(force);
+    if (drawerKind === "history") loadVersionsAndRender(force);
+  }
+
+  function currentStepInfo() {
+    if (state.current >= 7) return { id: "overall", name: "完整流程", label: "完整流程" };
+    const s = steps[state.current];
+    return { id: s.id, name: s.short, label: "第" + s.num + "步 · " + s.short };
+  }
+
+  function formatTime(value) {
+    const d = new Date(value);
+    if (Number.isNaN(d.getTime())) return "";
+    return d.toLocaleString("zh-CN", { month: "numeric", day: "numeric", hour: "2-digit", minute: "2-digit" });
+  }
+
+  function renderComments(preserveDraft = false) {
+    if (drawerKind !== "comments") return;
+    const current = currentStepInfo();
+    const draft = preserveDraft ? (document.getElementById("zxCommentInput")?.value || "") : "";
+    ui.drawerKicker.textContent = "团队意见 · 实时同步";
+    ui.drawerTitle.textContent = current.label;
+    const list = (latestState.comments || []).filter(c => c.stepId === current.id);
+    const unresolved = list.filter(c => !c.resolved);
+    const resolved = list.filter(c => c.resolved);
+    const card = c => `
+      <article class="zx-comment ${c.resolved ? "resolved" : ""}" data-comment-id="${safeText(c.id)}">
+        <div class="zx-comment-top"><div><span class="zx-comment-author">${safeText(c.author || "同事")}</span><span class="zx-comment-time">${safeText(formatTime(c.created_at))}</span></div>${c.resolved ? '<span class="zx-tag" style="font-size:10px;color:#17634f;font-weight:800">已处理</span>' : ""}</div>
+        <div class="zx-comment-text">${safeText(c.text)}</div>
+        <div class="zx-comment-actions"><button type="button" class="zx-mini-btn ${c.resolved ? "" : "good"}" data-resolve="${safeText(c.id)}" data-to="${c.resolved ? "false" : "true"}">${c.resolved ? "重新打开" : "标记已处理"}</button></div>
+      </article>`;
+    ui.drawerBody.innerHTML = list.length
+      ? `${unresolved.length ? unresolved.map(card).join("") : ""}${resolved.length ? `<div style="font-size:11px;color:#868679;margin:16px 0 8px;font-weight:800">已处理 ${resolved.length} 条</div>${resolved.map(card).join("")}` : ""}`
+      : `<div class="zx-empty"><strong>这里还没有意见</strong>在下面写下想法，另一位负责人会实时看到。<br>例如：“第4镜的皮鞋不够真实，建议重做。”</div>`;
+    ui.drawerFoot.innerHTML = `
+      <textarea class="zx-textarea" id="zxCommentInput" maxlength="2000" placeholder="写下对「${safeText(current.label)}」的意见或修改建议…">${safeText(draft)}</textarea>
+      <div class="zx-drawer-foot-actions"><span class="zx-helper">会记录你的名字和时间，内容不会被覆盖。</span><button type="button" class="zx-online-btn primary" id="zxCommentSend" ${commentSending ? "disabled" : ""}>发送意见</button></div>`;
+    const input = document.getElementById("zxCommentInput");
+    if (draft) { input.focus(); input.setSelectionRange(draft.length, draft.length); }
+    document.getElementById("zxCommentSend").addEventListener("click", () => addComment(current));
+    ui.drawerBody.querySelectorAll("[data-resolve]").forEach(btn => btn.addEventListener("click", () => resolveComment(btn.dataset.resolve, btn.dataset.to === "true")));
+  }
+
+  async function addComment(current) {
+    const input = document.getElementById("zxCommentInput");
+    const text = input.value.trim();
+    if (!text) { input.focus(); toastOnline("请先写下意见内容"); return; }
+    if (!onlineActive) { toastOnline("当前离线，暂时无法发送意见"); return; }
+    commentSending = true;
+    document.getElementById("zxCommentSend").disabled = true;
+    try {
+      const data = await rpc("zx_apply", {
+        p_project_id: roomId, p_edit_key: editKey, p_actor: actor, p_action: "add_comment",
+        p_payload: { id: uid("c-"), stepId: current.id, stepName: current.name, text },
+        p_summary: "在「" + current.label + "」提出意见：" + text.slice(0, 60)
+      });
+      version = Number(data.version) || version;
+      latestState = data.state || latestState;
+      cloudAnswers = { ...(latestState.answers || {}) };
+      commentSending = false;
+      setSync("ok", "已保存 · V" + version);
+      announceChange();
+      renderComments(false);
+      renderOnlineBar();
+      toastOnline("意见已保存并同步");
+    } catch (error) {
+      commentSending = false;
+      const btn = document.getElementById("zxCommentSend"); if (btn) btn.disabled = false;
+      toastOnline(friendlyError(error));
+    }
+  }
+
+  async function resolveComment(id, resolved) {
+    if (!onlineActive) return;
+    const c = (latestState.comments || []).find(x => x.id === id);
+    try {
+      const data = await rpc("zx_apply", {
+        p_project_id: roomId, p_edit_key: editKey, p_actor: actor, p_action: "resolve_comment",
+        p_payload: { id, resolved },
+        p_summary: (resolved ? "标记已处理：" : "重新打开意见：") + (c ? String(c.text).slice(0, 55) : id)
+      });
+      version = Number(data.version) || version;
+      latestState = data.state || latestState;
+      cloudAnswers = { ...(latestState.answers || {}) };
+      setSync("ok", "已保存 · V" + version);
+      announceChange();
+      renderComments(false);
+      renderOnlineBar();
+    } catch (error) { toastOnline(friendlyError(error)); }
+  }
+
+  async function loadVersionsAndRender(force) {
+    if (drawerKind !== "history") return;
+    ui.drawerKicker.textContent = "不可覆盖的历史备份";
+    ui.drawerTitle.textContent = projectTitle;
+    if (!force && versionCache && versionCache.current_version === version) { renderHistory(); return; }
+    ui.drawerBody.innerHTML = `<div class="zx-empty">正在读取备份版本…</div>`;
+    ui.drawerFoot.innerHTML = "";
+    try {
+      versionCache = await rpc("zx_get_versions", { p_project_id: roomId, p_edit_key: editKey, p_limit: 300 });
+      renderHistory();
+    } catch (error) {
+      ui.drawerBody.innerHTML = `<div class="zx-error show">${safeText(friendlyError(error))}</div>`;
+    }
+  }
+
+  function actionLabel(action) {
+    return ({ create: "新建", set_answer: "修改选择", add_comment: "新增意见", resolve_comment: "处理意见", restore: "恢复旧版本" })[action] || action;
+  }
+
+  function renderHistory() {
+    if (drawerKind !== "history" || !versionCache) return;
+    const rows = versionCache.versions || [];
+    ui.drawerBody.innerHTML = rows.length ? rows.map(v => `
+      <article class="zx-version ${v.version === version ? "current-version" : ""}">
+        <div class="zx-version-top"><span class="zx-vnum">V${String(v.version).padStart(4, "0")}</span><span class="zx-vtag">${safeText(actionLabel(v.action))}</span><span class="zx-vwho">${safeText(v.actor || "同事")} · ${safeText(formatTime(v.created_at))}</span>${v.version === version ? '<span class="zx-vtag">当前</span>' : ""}</div>
+        <div class="zx-vsummary">${safeText(v.summary || "")}</div>
+        <div class="zx-vactions">${v.version === version ? "" : `<button type="button" class="zx-mini-btn good" data-restore="${v.version}">恢复到这个版本</button>`}</div>
+      </article>`).join("") : `<div class="zx-empty">还没有历史记录。</div>`;
+    ui.drawerFoot.innerHTML = `
+      <div class="zx-helper" style="margin-bottom:9px">每次修改都会生成一个新的完整快照。恢复旧版本也不会删除任何记录，而是再生成一个新版本。</div>
+      <button type="button" class="zx-online-btn" id="zxDownloadBackup">下载全部备份（JSON）</button>`;
+    ui.drawerBody.querySelectorAll("[data-restore]").forEach(btn => btn.addEventListener("click", () => restoreVersion(Number(btn.dataset.restore))));
+    document.getElementById("zxDownloadBackup").addEventListener("click", downloadBackup);
+  }
+
+  async function restoreVersion(targetVersion) {
+    if (syncRunning) { toastOnline("请等待当前修改保存完成后再恢复"); return; }
+    const versionRow = (versionCache && versionCache.versions || []).find(v => Number(v.version) === targetVersion);
+    if (!versionRow) return;
+    if (!confirm("确定恢复到 V" + String(targetVersion).padStart(4, "0") + " 吗？\n\n当前内容不会消失，会保留在历史里；这次恢复也会生成一个新版本。")) return;
+    ui.drawerBody.style.opacity = ".55";
+    try {
+      const data = await rpc("zx_apply", {
+        p_project_id: roomId, p_edit_key: editKey, p_actor: actor, p_action: "restore",
+        p_payload: { snapshot: versionRow.state },
+        p_summary: "一键恢复到 V" + String(targetVersion).padStart(4, "0")
+      });
+      version = Number(data.version) || version;
+      latestState = data.state || latestState;
+      cloudAnswers = { ...(latestState.answers || {}) };
+      applyingRemote = true;
+      state.answers = { ...cloudAnswers };
+      state.current = firstMissingStep();
+      state.furthest = 0;
+      syncFurthestFromAnswers();
+      originalRender();
+      applyingRemote = false;
+      setSync("ok", "已恢复并保存为 V" + version);
+      announceChange();
+      versionCache = null;
+      ui.drawerBody.style.opacity = "1";
+      await loadVersionsAndRender(true);
+      renderOnlineBar();
+      toastOnline("已恢复到 V" + String(targetVersion).padStart(4, "0") + "，恢复前内容仍在历史中");
+    } catch (error) {
+      ui.drawerBody.style.opacity = "1";
+      toastOnline(friendlyError(error));
+    }
+  }
+
+  function downloadBackup() {
+    if (!versionCache) return;
+    const payload = {
+      exported_at: new Date().toISOString(),
+      tool: "着序视频制作室",
+      project: { id: roomId, title: projectTitle, current_version: versionCache.current_version },
+      versions: versionCache.versions
+    };
+    const blob = new Blob([JSON.stringify(payload, null, 2)], { type: "application/json;charset=utf-8" });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = "着序备份_" + projectTitle.replace(/[\\/:*?\"<>|]/g, "_") + "_V" + String(version).padStart(4, "0") + ".json";
+    document.body.appendChild(a); a.click(); a.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
+    toastOnline("全部备份已保存到下载文件夹");
+  }
+
+  function showInviteModal() {
+    if (!onlineActive) { toastOnline("项目尚未连接，暂时没有邀请链接"); return; }
+    const url = inviteUrl();
+    showModal(`
+      <div class="zx-modal-mark">着</div>
+      <h2>邀请同事共同编辑</h2>
+      <p>把下面整段链接发给同事。对方不需要 GitHub 账号，也不用注册；打开后输入自己的名字，就能与你同权修改、提意见和查看备份。</p>
+      <div class="zx-link-box" id="zxInviteText">${safeText(url)}</div>
+      <div class="zx-modal-actions">
+        <button type="button" class="zx-online-btn" id="zxInviteClose">关闭</button>
+        <button type="button" class="zx-online-btn primary" id="zxInviteCopy">复制邀请链接</button>
+      </div>
+      <p class="zx-modal-note">拿到链接的人都能修改，所以请只在内部同事之间转发。项目里的每一个选择、意见和恢复操作都会自动留版本。</p>`);
+    document.getElementById("zxInviteClose").addEventListener("click", hideModal);
+    document.getElementById("zxInviteCopy").addEventListener("click", async () => {
+      try { await navigator.clipboard.writeText(url); toastOnline("邀请链接已复制，可以发给同事了"); }
+      catch (_) {
+        const range = document.createRange(); range.selectNodeContents(document.getElementById("zxInviteText"));
+        const sel = getSelection(); sel.removeAllRanges(); sel.addRange(range);
+        toastOnline("请按 Ctrl+C 复制选中的链接");
+      }
+    });
+  }
+
+  function boot() {
+    injectMarkup();
+    renderOnlineBar();
+    window.addEventListener("online", () => { if (onlineActive) { refreshProject(); processAnswerSync(); } });
+    window.addEventListener("offline", () => { connected = false; setSync("offline", "当前离线，修改暂存在本机"); });
+    if (!configured) {
+      setSync("offline", "尚未配置在线服务");
+      showLobby();
+      return;
+    }
+    client = supabase.createClient(cfg.supabaseUrl, cfg.supabaseAnonKey, {
+      auth: { persistSession: false, autoRefreshToken: false, detectSessionInUrl: false },
+      realtime: { params: { eventsPerSecond: 8 } }
+    });
+    const invite = parseInvite(location.href);
+    if (invite) {
+      showIdentity(actor, actor ? "确认进入共同项目" : "同事邀请你一起制作视频", name => connectProject({ ...invite, isNew: false }, true));
+    } else {
+      showLobby();
+    }
+  }
+
+  boot();
+})();
