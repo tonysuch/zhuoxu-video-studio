@@ -26,11 +26,30 @@ create table if not exists public.zx_versions (
 create index if not exists zx_versions_project_version_idx
   on public.zx_versions(project_id, version desc);
 
+-- 服装、人物、授权截图等图片按素材保存一次；历史版本只记录引用，不重复复制图片。
+create table if not exists public.zx_assets (
+  id text primary key check (id ~ '^[a-z0-9-]{8,80}$'),
+  project_id text not null references public.zx_projects(id) on delete restrict,
+  category text not null check (category in ('person','top','outerwear','bottom','shoes','accessory','authorization')),
+  label text not null default '',
+  filename text not null,
+  mime_type text not null check (mime_type in ('image/png','image/jpeg','image/webp')),
+  size_bytes integer not null check (size_bytes > 0 and size_bytes <= 3145728),
+  data bytea not null,
+  uploaded_by text not null,
+  created_at timestamptz not null default now(),
+  retired_at timestamptz
+);
+
+create index if not exists zx_assets_project_idx on public.zx_assets(project_id, created_at);
+
 alter table public.zx_projects enable row level security;
 alter table public.zx_versions enable row level security;
+alter table public.zx_assets enable row level security;
 
 revoke all on table public.zx_projects from anon, authenticated;
 revoke all on table public.zx_versions from anon, authenticated;
+revoke all on table public.zx_assets from anon, authenticated;
 revoke all on sequence public.zx_versions_id_seq from anon, authenticated;
 
 create or replace function public.zx_check_key(p_project_id text, p_edit_key text)
@@ -208,6 +227,23 @@ begin
     from jsonb_array_elements(coalesce(s->'comments','[]'::jsonb)) with ordinality as t(x, ord);
     s := jsonb_set(s, '{comments}', next_comments, true);
 
+  elsif p_action = 'retire_document' then
+    comment_id := p_payload->>'id';
+    if comment_id is null or comment_id = '' then
+      raise exception using errcode = '22023', message = 'ZX_BAD_DOCUMENT_ID';
+    end if;
+    select coalesce(jsonb_agg(
+      case when x->>'id' = comment_id
+        then x || jsonb_build_object('retired', true, 'retiredBy', actor, 'retiredAt', now())
+        else x end
+      order by ord
+    ), '[]'::jsonb)
+    into next_comments
+    from jsonb_array_elements(coalesce(s->'documents','[]'::jsonb)) with ordinality as t(x, ord);
+    s := jsonb_set(s, '{documents}', next_comments, true);
+    update public.zx_assets set retired_at = now()
+      where id = comment_id and project_id = p_project_id and retired_at is null;
+
   elsif p_action = 'restore' then
     restored := p_payload->'snapshot';
     if restored is null or jsonb_typeof(restored) <> 'object'
@@ -237,6 +273,130 @@ begin
     'state', s,
     'updated_at', now(),
     'unchanged', false
+  );
+end;
+$$;
+
+create or replace function public.zx_upload_document(
+  p_project_id text,
+  p_edit_key text,
+  p_actor text,
+  p_document_id text,
+  p_category text,
+  p_label text,
+  p_filename text,
+  p_mime_type text,
+  p_data_base64 text
+)
+returns jsonb
+language plpgsql
+security definer
+set search_path = public, pg_temp
+as $$
+declare
+  p public.zx_projects;
+  s jsonb;
+  v integer;
+  actor text := left(coalesce(nullif(btrim(p_actor), ''), '同事'), 40);
+  label text := left(coalesce(nullif(btrim(p_label), ''), '未命名素材'), 50);
+  fname text := left(regexp_replace(coalesce(nullif(btrim(p_filename), ''), 'image'), E'[\\r\\n\\t]', ' ', 'g'), 120);
+  decoded bytea;
+  n integer;
+  d jsonb;
+  category_name text;
+begin
+  select * into p from public.zx_projects where id = p_project_id for update;
+  if not found or p.edit_key_hash <> md5(coalesce(p_edit_key, '')) then
+    raise exception using errcode = '28000', message = 'ZX_INVALID_KEY';
+  end if;
+  if p_document_id is null or p_document_id !~ '^[a-z0-9-]{8,80}$' then
+    raise exception using errcode = '22023', message = 'ZX_BAD_DOCUMENT_ID';
+  end if;
+  if p_category not in ('person','top','outerwear','bottom','shoes','accessory','authorization') then
+    raise exception using errcode = '22023', message = 'ZX_BAD_CATEGORY';
+  end if;
+  if p_mime_type not in ('image/png','image/jpeg','image/webp') then
+    raise exception using errcode = '22023', message = 'ZX_BAD_FILE_TYPE';
+  end if;
+  if p_data_base64 is null or length(p_data_base64) > 4300000 then
+    raise exception using errcode = '22023', message = 'ZX_FILE_TOO_LARGE';
+  end if;
+
+  decoded := decode(p_data_base64, 'base64');
+  n := octet_length(decoded);
+  if n <= 0 or n > 3145728 then
+    raise exception using errcode = '22023', message = 'ZX_FILE_TOO_LARGE';
+  end if;
+
+  insert into public.zx_assets(id, project_id, category, label, filename, mime_type, size_bytes, data, uploaded_by)
+  values (p_document_id, p_project_id, p_category, label, fname, p_mime_type, n, decoded, actor);
+
+  category_name := case p_category
+    when 'person' then '人物参考'
+    when 'top' then '上装／内搭'
+    when 'outerwear' then '外套'
+    when 'bottom' then '下装'
+    when 'shoes' then '鞋'
+    when 'accessory' then '配饰'
+    else '授权记录'
+  end;
+
+  d := jsonb_build_object(
+    'id', p_document_id,
+    'category', p_category,
+    'categoryName', category_name,
+    'label', label,
+    'filename', fname,
+    'mimeType', p_mime_type,
+    'sizeBytes', n,
+    'uploadedBy', actor,
+    'created_at', now(),
+    'retired', false
+  );
+
+  s := p.state;
+  if not (s ? 'documents') then s := jsonb_set(s, '{documents}', '[]'::jsonb, true); end if;
+  s := jsonb_set(s, '{documents}', coalesce(s->'documents','[]'::jsonb) || jsonb_build_array(d), true);
+  v := p.version + 1;
+  update public.zx_projects set state = s, version = v, updated_at = now() where id = p.id;
+  insert into public.zx_versions(project_id, version, state, actor, action, summary)
+  values (p.id, v, s, actor, 'add_document', '上传' || category_name || '素材：' || label);
+
+  return jsonb_build_object(
+    'id', p.id, 'title', p.title, 'version', v, 'state', s, 'updated_at', now(), 'unchanged', false
+  );
+exception
+  when unique_violation then
+    raise exception using errcode = '23505', message = 'ZX_DOCUMENT_EXISTS';
+end;
+$$;
+
+create or replace function public.zx_get_document(
+  p_project_id text,
+  p_edit_key text,
+  p_document_id text
+)
+returns jsonb
+language plpgsql
+security definer
+set search_path = public, pg_temp
+as $$
+declare
+  p public.zx_projects;
+  a public.zx_assets;
+begin
+  p := public.zx_check_key(p_project_id, p_edit_key);
+  select * into a from public.zx_assets
+    where id = p_document_id and project_id = p_project_id;
+  if not found then
+    raise exception using errcode = '22023', message = 'ZX_DOCUMENT_NOT_FOUND';
+  end if;
+  return jsonb_build_object(
+    'id', a.id,
+    'filename', a.filename,
+    'mimeType', a.mime_type,
+    'sizeBytes', a.size_bytes,
+    'dataBase64', encode(a.data, 'base64')
   );
 end;
 $$;
@@ -272,9 +432,13 @@ revoke all on function public.zx_check_key(text,text) from public, anon, authent
 revoke all on function public.zx_create_project(text,text,text,text) from public;
 revoke all on function public.zx_get_project(text,text) from public;
 revoke all on function public.zx_apply(text,text,text,text,jsonb,text) from public;
+revoke all on function public.zx_upload_document(text,text,text,text,text,text,text,text,text) from public;
+revoke all on function public.zx_get_document(text,text,text) from public;
 revoke all on function public.zx_get_versions(text,text,integer) from public;
 
 grant execute on function public.zx_create_project(text,text,text,text) to anon, authenticated;
 grant execute on function public.zx_get_project(text,text) to anon, authenticated;
 grant execute on function public.zx_apply(text,text,text,text,jsonb,text) to anon, authenticated;
+grant execute on function public.zx_upload_document(text,text,text,text,text,text,text,text,text) to anon, authenticated;
+grant execute on function public.zx_get_document(text,text,text) to anon, authenticated;
 grant execute on function public.zx_get_versions(text,text,integer) to anon, authenticated;

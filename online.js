@@ -30,6 +30,9 @@
   let retryTimer = null;
   let presenceMembers = [];
   let commentSending = false;
+  let assetUploading = false;
+  let assetDraft = { category: "top", label: "" };
+  let assetUrls = new Map();
 
   const ui = {};
 
@@ -373,6 +376,7 @@
     }
     originalRender();
     applyingRemote = false;
+    renderAssetPanel();
 
     if (ui.syncText) {
       setSync("ok", "已同步 · V" + version);
@@ -467,8 +471,232 @@
   render = function onlineRender() {
     originalRender();
     renderOnlineBar();
+    renderAssetPanel();
     refreshOpenDrawer();
   };
+
+  const ASSET_CATEGORIES = [
+    { value: "top", label: "上装／内搭", example: "例如：T01 深蓝针织" },
+    { value: "bottom", label: "下装", example: "例如：B01 深色直筒裤" },
+    { value: "shoes", label: "鞋", example: "例如：S01 棕色乐福鞋" },
+    { value: "outerwear", label: "外套", example: "例如：T02 藏蓝夹克" },
+    { value: "accessory", label: "配饰", example: "例如：A01 酒红围巾" },
+    { value: "person", label: "人物参考", example: "例如：P01 正面半身" },
+    { value: "authorization", label: "授权记录", example: "例如：商家授权截图" }
+  ];
+
+  function activeDocuments() {
+    return (latestState.documents || []).filter(d => !d.retired);
+  }
+
+  function assetCategoryLabel(value) {
+    return (ASSET_CATEGORIES.find(c => c.value === value) || { label: "其他素材" }).label;
+  }
+
+  function formatBytes(n) {
+    const size = Number(n) || 0;
+    if (size >= 1048576) return (size / 1048576).toFixed(1) + " MB";
+    return Math.max(1, Math.round(size / 1024)) + " KB";
+  }
+
+  function renderAssetPanel() {
+    if (!onlineActive || state.current !== 2) return;
+    const main = document.getElementById("main");
+    if (!main) return;
+    main.querySelectorAll("#zxAssetPanel").forEach(el => el.remove());
+    const docs = activeDocuments();
+    const section = document.createElement("section");
+    section.className = "zx-assets";
+    section.id = "zxAssetPanel";
+    const currentCategory = ASSET_CATEGORIES.find(c => c.value === assetDraft.category) || ASSET_CATEGORIES[0];
+    section.innerHTML = `
+      <div class="zx-assets-head">
+        <div><div class="zx-assets-kicker">第三步共享素材区</div><h2 class="zx-assets-title">服装与人物素材库</h2>
+        <p class="zx-assets-sub">你和同权同事都可以在这里直接上传。对方刷新前会自动收到更新，不需要再用微信来回传文件。</p></div>
+        <span class="zx-assets-count">当前有效 ${docs.length} 份</span>
+      </div>
+      <div class="zx-upload">
+        <label><span>素材类别</span><select id="zxAssetCategory">${ASSET_CATEGORIES.map(c => `<option value="${c.value}" ${c.value===assetDraft.category?"selected":""}>${safeText(c.label)}</option>`).join("")}</select></label>
+        <label><span>编号或名称（可留空）</span><input type="text" id="zxAssetLabel" maxlength="50" value="${safeText(assetDraft.label)}" placeholder="${safeText(currentCategory.example)}"></label>
+        <button type="button" class="zx-online-btn primary" id="zxAssetPick" ${assetUploading ? "disabled" : ""}>选择图片</button>
+        <input type="file" id="zxAssetFile" accept="image/png,image/jpeg,image/webp" multiple hidden>
+        <div class="zx-upload-note">支持 PNG／JPG／WEBP。手机大图会自动压缩为长边最多1800像素的上传副本，原文件请自己保留。上传、移除都会自动记录备份。</div>
+        <div class="zx-upload-status" id="zxAssetStatus"></div>
+      </div>
+      <div class="zx-asset-grid">
+        ${docs.length ? docs.slice().reverse().map(d => `
+          <article class="zx-asset-card" data-asset-card="${safeText(d.id)}">
+            <div class="zx-asset-thumb" data-doc-id="${safeText(d.id)}"><span>正在读取预览…</span><span class="zx-asset-local">${safeText(d.categoryName || assetCategoryLabel(d.category))}</span></div>
+            <div class="zx-asset-info">
+              <div class="zx-asset-label" title="${safeText(d.label)}">${safeText(d.label || d.filename)}</div>
+              <div class="zx-asset-meta">${safeText(d.uploadedBy || "同事")} · ${safeText(formatTime(d.created_at))} · ${safeText(formatBytes(d.sizeBytes))}</div>
+              <div class="zx-asset-actions"><a class="zx-mini-btn good zx-hidden" data-download="${safeText(d.id)}" download="${safeText(d.filename || "素材图片")}">下载</a><button type="button" class="zx-mini-btn" data-retire-doc="${safeText(d.id)}">从当前流程移除</button></div>
+            </div>
+          </article>`).join("") : `<div class="zx-asset-empty"><strong>共同素材库还是空的</strong>负责收集素材的同事可以先把电子版上装、下装、鞋的图片传到这里；不用改文件名，也不需要 GitHub 账号。</div>`}
+      </div>`;
+    const note = main.querySelector(".note");
+    if (note) main.insertBefore(section, note); else main.appendChild(section);
+
+    const categoryEl = document.getElementById("zxAssetCategory");
+    const labelEl = document.getElementById("zxAssetLabel");
+    categoryEl.addEventListener("change", () => {
+      assetDraft.category = categoryEl.value;
+      const c = ASSET_CATEGORIES.find(x => x.value === assetDraft.category) || ASSET_CATEGORIES[0];
+      labelEl.placeholder = c.example;
+    });
+    labelEl.addEventListener("input", () => { assetDraft.label = labelEl.value; });
+    document.getElementById("zxAssetPick").addEventListener("click", () => document.getElementById("zxAssetFile").click());
+    document.getElementById("zxAssetFile").addEventListener("change", event => {
+      const files = Array.from(event.target.files || []);
+      if (files.length) uploadAssetFiles(files);
+    });
+    section.querySelectorAll("[data-retire-doc]").forEach(btn => btn.addEventListener("click", () => retireDocument(btn.dataset.retireDoc)));
+    hydrateAssetThumbnails(section);
+  }
+
+  function assetStatus(text) {
+    const el = document.getElementById("zxAssetStatus");
+    if (!el) return;
+    el.textContent = text;
+    el.classList.add("show");
+  }
+
+  async function loadAssetUrl(id) {
+    if (assetUrls.has(id)) return assetUrls.get(id);
+    const promise = rpc("zx_get_document", { p_project_id: roomId, p_edit_key: editKey, p_document_id: id }).then(data => {
+      const binary = atob(data.dataBase64);
+      const bytes = new Uint8Array(binary.length);
+      for (let i = 0; i < binary.length; i++) bytes[i] = binary.charCodeAt(i);
+      return URL.createObjectURL(new Blob([bytes], { type: data.mimeType || "application/octet-stream" }));
+    });
+    assetUrls.set(id, promise);
+    try { return await promise; } catch (error) { assetUrls.delete(id); throw error; }
+  }
+
+  function hydrateAssetThumbnails(scope) {
+    scope.querySelectorAll(".zx-asset-thumb[data-doc-id]").forEach(async thumb => {
+      const id = thumb.dataset.docId;
+      try {
+        const url = await loadAssetUrl(id);
+        if (!thumb.isConnected) return;
+        const img = document.createElement("img");
+        img.alt = "素材预览";
+        img.src = url;
+        thumb.querySelector("span:not(.zx-asset-local)")?.remove();
+        thumb.insertBefore(img, thumb.firstElementChild);
+        const download = scope.querySelector(`[data-download="${CSS.escape(id)}"]`);
+        if (download) { download.href = url; download.classList.remove("zx-hidden"); }
+      } catch (error) {
+        const status = thumb.querySelector("span");
+        if (status) status.textContent = "预览读取失败";
+      }
+    });
+  }
+
+  function arrayBufferToBase64(buffer) {
+    const bytes = new Uint8Array(buffer);
+    const chunk = 0x8000;
+    let binary = "";
+    for (let i = 0; i < bytes.length; i += chunk) {
+      binary += String.fromCharCode.apply(null, bytes.subarray(i, i + chunk));
+    }
+    return btoa(binary);
+  }
+
+  async function prepareAssetImage(file) {
+    const allowed = ["image/png", "image/jpeg", "image/webp"];
+    if (!allowed.includes(file.type)) throw new Error("只支持 PNG、JPG、WEBP 图片");
+    if (file.size > 20 * 1024 * 1024) throw new Error("原图超过20MB，请先导出小一点的版本");
+    const bitmap = await createImageBitmap(file);
+    let width = bitmap.width, height = bitmap.height;
+    const maxSide = Math.max(width, height);
+    const needResize = maxSide > 1800 || file.size > 1.8 * 1024 * 1024;
+    if (!needResize && file.size <= 2.8 * 1024 * 1024) {
+      bitmap.close();
+      return { mimeType: file.type, filename: file.name, bytes: await file.arrayBuffer() };
+    }
+    const scale = Math.min(1, 1800 / maxSide);
+    width = Math.max(1, Math.round(width * scale));
+    height = Math.max(1, Math.round(height * scale));
+    const canvas = document.createElement("canvas");
+    canvas.width = width; canvas.height = height;
+    const ctx = canvas.getContext("2d", { alpha: false });
+    ctx.fillStyle = "#fff";
+    ctx.fillRect(0, 0, width, height);
+    ctx.drawImage(bitmap, 0, 0, width, height);
+    bitmap.close();
+    let blob = null;
+    for (const quality of [0.9, 0.82, 0.72]) {
+      blob = await new Promise(resolve => canvas.toBlob(resolve, "image/jpeg", quality));
+      if (blob && blob.size <= 2.8 * 1024 * 1024) break;
+    }
+    if (!blob) throw new Error("图片压缩失败");
+    return { mimeType: "image/jpeg", filename: file.name.replace(/\.[^.]+$/, "") + ".jpg", bytes: await blob.arrayBuffer() };
+  }
+
+  async function uploadAssetFiles(files) {
+    if (assetUploading || !onlineActive) return;
+    assetUploading = true;
+    let ok = 0, failed = 0;
+    const pick = document.getElementById("zxAssetPick"); if (pick) pick.disabled = true;
+    try {
+      for (let i = 0; i < files.length; i++) {
+        assetStatus(`正在处理并上传 ${i + 1} / ${files.length}：${files[i].name}`);
+        try {
+          const prepared = await prepareAssetImage(files[i]);
+          const baseName = files[i].name.replace(/\.[^.]+$/, "");
+          const baseLabel = assetDraft.label.trim();
+          const label = baseLabel ? (files.length > 1 ? baseLabel + " · " + baseName : baseLabel) : baseName;
+          setSync("saving", "正在上传素材");
+          const data = await rpc("zx_upload_document", {
+            p_project_id: roomId, p_edit_key: editKey, p_actor: actor,
+            p_document_id: uid("d-"), p_category: assetDraft.category,
+            p_label: label, p_filename: prepared.filename,
+            p_mime_type: prepared.mimeType, p_data_base64: arrayBufferToBase64(prepared.bytes)
+          });
+          version = Number(data.version) || version;
+          latestState = data.state || latestState;
+          projectTitle = data.title || projectTitle;
+          ok++;
+          setSync("ok", "已保存 · V" + version);
+          announceChange();
+          renderOnlineBar();
+        } catch (error) {
+          failed++;
+          console.error("素材上传失败", error);
+        }
+      }
+    } finally {
+      assetUploading = false;
+      assetDraft.label = "";
+      renderAssetPanel();
+      if (drawerKind === "history") loadVersionsAndRender(false);
+      if (ok) toastOnline(`已上传 ${ok} 份素材，双方页面会自动同步`);
+      if (failed) {
+        const still = document.getElementById("zxAssetStatus");
+        if (still) { still.textContent = `有 ${failed} 份没有上传成功，请检查格式、大小或网络后重试。`; still.classList.add("show"); }
+      }
+    }
+  }
+
+  async function retireDocument(id) {
+    const doc = (latestState.documents || []).find(d => d.id === id);
+    if (!doc) return;
+    if (!confirm("确定从当前流程移除「" + (doc.label || doc.filename) + "」吗？\n\n它不会被永久删除：旧备份仍保留，恢复到此前的版本可以重新找回。")) return;
+    try {
+      const data = await rpc("zx_apply", {
+        p_project_id: roomId, p_edit_key: editKey, p_actor: actor, p_action: "retire_document",
+        p_payload: { id }, p_summary: "从当前素材库移除：" + (doc.label || doc.filename)
+      });
+      version = Number(data.version) || version;
+      latestState = data.state || latestState;
+      setSync("ok", "已保存 · V" + version);
+      announceChange();
+      renderAssetPanel();
+      renderOnlineBar();
+      toastOnline("已从当前流程移除；之前的备份仍保留");
+    } catch (error) { toastOnline(friendlyError(error)); }
+  }
 
   function openDrawer(kind) {
     drawerKind = kind;
@@ -594,7 +822,11 @@
   }
 
   function actionLabel(action) {
-    return ({ create: "新建", set_answer: "修改选择", add_comment: "新增意见", resolve_comment: "处理意见", restore: "恢复旧版本" })[action] || action;
+    return ({
+      create: "新建", set_answer: "修改选择", add_comment: "新增意见",
+      resolve_comment: "处理意见", add_document: "上传素材",
+      retire_document: "移除素材", restore: "恢复旧版本"
+    })[action] || action;
   }
 
   function renderHistory() {
@@ -635,6 +867,7 @@
       syncFurthestFromAnswers();
       originalRender();
       applyingRemote = false;
+      renderAssetPanel();
       setSync("ok", "已恢复并保存为 V" + version);
       announceChange();
       versionCache = null;
