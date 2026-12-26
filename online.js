@@ -70,7 +70,7 @@
     const raw = String(text || "").trim();
     if (!raw) return null;
     try {
-      if (/^https?:\/\//i.test(raw)) {
+      if (/^[a-z][a-z0-9+.-]*:\/\//i.test(raw)) {
         const u = new URL(raw);
         const p = new URLSearchParams(u.hash.replace(/^#/, ""));
         const room = p.get("room") || "";
