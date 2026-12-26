@@ -2,9 +2,11 @@
 
 面向「着序」内部视频制作的七步点选向导。两名共同负责人权限相同，可以一起修改、提意见、查看历史备份并恢复旧版本。
 
+在线入口：<https://tonysuch.github.io/zhuoxu-video-studio/>
+
 ## 使用方式
 
-- 在线网页：由 GitHub Pages 托管。
+- 在线网页：由 GitHub Pages 托管；直接打开入口后新建项目，或使用项目内部的邀请链接加入。
 - 网页端：`index.html`、`online.js`、`online.css` 与本地打包的 `vendor/supabase.js`。
 - 实时同步与版本备份：`supabase/schema.sql` 定义数据库函数。
 - `config.js` 只保存公开的 Supabase URL 与 anon key；不能放 GitHub token、数据库密码、service role key 或其他私钥。
@@ -14,6 +16,7 @@
 - 同事不需要 GitHub 账号。
 - 拿到内部邀请链接并输入显示名字后，即可共同编辑。
 - 邀请链接等同编辑凭证，只发给内部同事。
+- 项目邀请凭证只保存在内部协作文件或聊天中，不写进本仓库。
 
 ## 备份规则
 
