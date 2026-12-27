@@ -244,6 +244,24 @@ begin
     update public.zx_assets set retired_at = now()
       where id = comment_id and project_id = p_project_id and retired_at is null;
 
+  elsif p_action = 'rename_document' then
+    comment_id := p_payload->>'id';
+    new_value := left(btrim(coalesce(p_payload->>'label','')), 50);
+    if comment_id is null or comment_id = '' or new_value = '' then
+      raise exception using errcode = '22023', message = 'ZX_BAD_DOCUMENT_LABEL';
+    end if;
+    select coalesce(jsonb_agg(
+      case when x->>'id' = comment_id
+        then jsonb_set(x, '{label}', to_jsonb(new_value), true)
+        else x end
+      order by ord
+    ), '[]'::jsonb)
+    into next_comments
+    from jsonb_array_elements(coalesce(s->'documents','[]'::jsonb)) with ordinality as t(x, ord);
+    s := jsonb_set(s, '{documents}', next_comments, true);
+    update public.zx_assets set label = new_value
+      where id = comment_id and project_id = p_project_id;
+
   elsif p_action = 'restore' then
     restored := p_payload->'snapshot';
     if restored is null or jsonb_typeof(restored) <> 'object'
@@ -401,6 +419,65 @@ begin
 end;
 $$;
 
+create or replace function public.zx_assign_document_labels(
+  p_project_id text,
+  p_edit_key text,
+  p_actor text,
+  p_labels jsonb
+)
+returns jsonb
+language plpgsql
+security definer
+set search_path = public, pg_temp
+as $$
+declare
+  p public.zx_projects;
+  s jsonb;
+  v integer;
+  actor text := left(coalesce(nullif(btrim(p_actor), ''), '同事'), 40);
+  next_documents jsonb;
+  changed_count integer := 0;
+begin
+  select * into p from public.zx_projects where id = p_project_id for update;
+  if not found or p.edit_key_hash <> md5(coalesce(p_edit_key, '')) then
+    raise exception using errcode = '28000', message = 'ZX_INVALID_KEY';
+  end if;
+  if p_labels is null or jsonb_typeof(p_labels) <> 'object' then
+    raise exception using errcode = '22023', message = 'ZX_BAD_LABEL_MAP';
+  end if;
+  if (select count(*) from jsonb_object_keys(p_labels)) > 300 then
+    raise exception using errcode = '22023', message = 'ZX_TOO_MANY_LABELS';
+  end if;
+
+  select count(*)::int into changed_count
+  from public.zx_assets
+  where project_id = p_project_id and p_labels ? id;
+  if changed_count = 0 then
+    return jsonb_build_object('id', p.id, 'title', p.title, 'version', p.version, 'state', p.state, 'updated_at', p.updated_at, 'unchanged', true);
+  end if;
+
+  update public.zx_assets a
+    set label = left(btrim(coalesce(p_labels->>a.id, a.label)), 50)
+    where a.project_id = p_project_id and p_labels ? a.id;
+
+  select coalesce(jsonb_agg(
+    case when p_labels ? (x->>'id')
+      then jsonb_set(x, '{label}', to_jsonb(left(btrim(p_labels->>(x->>'id')), 50)), true)
+      else x end
+    order by ord
+  ), '[]'::jsonb)
+  into next_documents
+  from jsonb_array_elements(coalesce(p.state->'documents','[]'::jsonb)) with ordinality as t(x, ord);
+
+  s := jsonb_set(p.state, '{documents}', next_documents, true);
+  v := p.version + 1;
+  update public.zx_projects set state = s, version = v, updated_at = now() where id = p.id;
+  insert into public.zx_versions(project_id, version, state, actor, action, summary)
+  values (p.id, v, s, actor, 'assign_labels', '统一编号 ' || changed_count || ' 份素材');
+  return jsonb_build_object('id', p.id, 'title', p.title, 'version', v, 'state', s, 'updated_at', now(), 'unchanged', false);
+end;
+$$;
+
 create or replace function public.zx_get_versions(
   p_project_id text,
   p_edit_key text,
@@ -434,6 +511,7 @@ revoke all on function public.zx_get_project(text,text) from public;
 revoke all on function public.zx_apply(text,text,text,text,jsonb,text) from public;
 revoke all on function public.zx_upload_document(text,text,text,text,text,text,text,text,text) from public;
 revoke all on function public.zx_get_document(text,text,text) from public;
+revoke all on function public.zx_assign_document_labels(text,text,text,jsonb) from public;
 revoke all on function public.zx_get_versions(text,text,integer) from public;
 
 grant execute on function public.zx_create_project(text,text,text,text) to anon, authenticated;
@@ -441,4 +519,5 @@ grant execute on function public.zx_get_project(text,text) to anon, authenticate
 grant execute on function public.zx_apply(text,text,text,text,jsonb,text) to anon, authenticated;
 grant execute on function public.zx_upload_document(text,text,text,text,text,text,text,text,text) to anon, authenticated;
 grant execute on function public.zx_get_document(text,text,text) to anon, authenticated;
+grant execute on function public.zx_assign_document_labels(text,text,text,jsonb) to anon, authenticated;
 grant execute on function public.zx_get_versions(text,text,integer) to anon, authenticated;
