@@ -259,7 +259,8 @@
     document.getElementById("zxCreateBtn").addEventListener("click", () => {
       const title = document.getElementById("zxProjectTitle").value.trim() || "未命名视频";
       const pending = { room: "zs-" + randomToken(10), key: randomToken(30), title, isNew: true };
-      showIdentity(actor, "开始前填写你的名字", name => { actor = name; connectProject(pending); });
+      if (actor) connectProject(pending);
+      else showIdentity("", "开始前填写你的名字", name => { actor = name; connectProject(pending); });
     });
     document.getElementById("zxJoinBtn").addEventListener("click", joinFromInput);
     document.getElementById("zxJoinInput").addEventListener("keydown", e => { if (e.key === "Enter") joinFromInput(); });
@@ -273,7 +274,8 @@
       err.classList.add("show");
       return;
     }
-    showIdentity(actor, "加入前填写你的名字", name => connectProject({ ...parsed, isNew: false }, true));
+    if (actor) connectProject({ ...parsed, isNew: false }, true);
+    else showIdentity("", "加入前填写你的名字", name => connectProject({ ...parsed, isNew: false }, true));
   }
 
   function friendlyError(error) {
@@ -992,7 +994,8 @@
     });
     const invite = parseInvite(location.href);
     if (invite) {
-      showIdentity(actor, actor ? "确认进入共同项目" : "同事邀请你一起制作视频", name => connectProject({ ...invite, isNew: false }, true));
+      if (actor) connectProject({ ...invite, isNew: false }, true);
+      else showIdentity("", "同事邀请你一起制作视频", name => connectProject({ ...invite, isNew: false }, true));
     } else {
       showLobby();
     }
