@@ -33,6 +33,8 @@
   let assetUploading = false;
   let assetDraft = { category: "top", label: "" };
   let assetUrls = new Map();
+  let assetLoadQueue = [];
+  let assetLoadsRunning = 0;
 
   const ui = {};
 
@@ -185,6 +187,7 @@
   }
 
   function showModal(html) {
+    ui.modal.className = "zx-modal";
     ui.modal.innerHTML = html;
     ui.modalBackdrop.hidden = false;
     setTimeout(() => {
@@ -573,17 +576,67 @@
     try { return await promise; } catch (error) { assetUrls.delete(id); throw error; }
   }
 
+  function queueAssetLoad(id) {
+    if (assetUrls.has(id)) return assetUrls.get(id);
+    return new Promise((resolve, reject) => {
+      assetLoadQueue.push({ id, resolve, reject });
+      pumpAssetLoadQueue();
+    });
+  }
+
+  function pumpAssetLoadQueue() {
+    while (assetLoadsRunning < 4 && assetLoadQueue.length) {
+      const job = assetLoadQueue.shift();
+      assetLoadsRunning++;
+      queueMicrotask(() => loadAssetUrl(job.id).then(job.resolve, job.reject).finally(() => {
+        assetLoadsRunning--;
+        pumpAssetLoadQueue();
+      }));
+    }
+  }
+
+  async function showAssetPreview(id) {
+    const doc = (latestState.documents || []).find(d => d.id === id);
+    if (!doc) return;
+    try {
+      const url = await loadAssetUrl(id);
+      showModal(`
+        <div class="zx-preview-head">
+          <div><h2>${safeText(doc.label || doc.filename)}</h2><div class="zx-preview-meta">${safeText(doc.categoryName || assetCategoryLabel(doc.category))} · ${safeText(doc.uploadedBy || "同事")} · ${safeText(formatBytes(doc.sizeBytes))} · 完整原比例预览</div></div>
+          <button type="button" class="zx-close" id="zxPreviewClose" aria-label="关闭大图">×</button>
+        </div>
+        <div class="zx-preview-stage"><img src="${url}" alt="${safeText(doc.label || doc.filename)} 完整图片"></div>
+        <div class="zx-preview-actions"><span class="zx-helper">图片完整显示，没有裁掉上下或左右。可继续放大浏览器查看细节。</span><a class="zx-online-btn primary" href="${url}" download="${safeText(doc.filename || "素材图片")}">下载原图</a></div>`);
+      ui.modal.classList.add("zx-preview-modal");
+      document.getElementById("zxPreviewClose").addEventListener("click", hideModal);
+      ui.modalBackdrop.onclick = event => { if (event.target === ui.modalBackdrop) hideModal(); };
+    } catch (error) {
+      toastOnline("完整图片读取失败，请稍后再点一次");
+    }
+  }
+
   function hydrateAssetThumbnails(scope) {
     scope.querySelectorAll(".zx-asset-thumb[data-doc-id]").forEach(async thumb => {
       const id = thumb.dataset.docId;
       try {
-        const url = await loadAssetUrl(id);
+        const url = await queueAssetLoad(id);
         if (!thumb.isConnected) return;
         const img = document.createElement("img");
-        img.alt = "素材预览";
+        img.alt = "素材完整缩略图，点击放大";
+        img.tabIndex = 0;
+        img.setAttribute("role", "button");
+        img.title = "点击查看完整大图";
         img.src = url;
+        img.addEventListener("click", () => showAssetPreview(id));
+        img.addEventListener("keydown", event => {
+          if (event.key === "Enter" || event.key === " ") { event.preventDefault(); showAssetPreview(id); }
+        });
         thumb.querySelector("span:not(.zx-asset-local)")?.remove();
         thumb.insertBefore(img, thumb.firstElementChild);
+        const zoom = document.createElement("span");
+        zoom.className = "zx-asset-zoom";
+        zoom.textContent = "点击看全图";
+        thumb.appendChild(zoom);
         const download = scope.querySelector(`[data-download="${CSS.escape(id)}"]`);
         if (download) { download.href = url; download.classList.remove("zx-hidden"); }
       } catch (error) {
