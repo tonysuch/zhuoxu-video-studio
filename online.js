@@ -31,7 +31,8 @@
   let presenceMembers = [];
   let commentSending = false;
   let assetUploading = false;
-  let assetDraft = { category: "top", label: "" };
+  let assetDraft = { category: "outerwear", label: "" };
+  let assetSlot = "outer";
   let assetUrls = new Map();
   let assetLoadQueue = [];
   let assetLoadsRunning = 0;
@@ -481,13 +482,19 @@
   };
 
   const ASSET_CATEGORIES = [
-    { value: "top", label: "上装／内搭", example: "例如：T01 深蓝针织" },
-    { value: "bottom", label: "下装", example: "例如：B01 深色直筒裤" },
-    { value: "shoes", label: "鞋", example: "例如：S01 棕色乐福鞋" },
-    { value: "outerwear", label: "外套", example: "例如：T02 藏蓝夹克" },
+    { value: "outerwear", label: "上衣（外套／夹克／开衫）", example: "例如：T34 藏蓝夹克" },
+    { value: "top", label: "内搭（衬衫／针织／T恤）", example: "例如：T35 浅色针织" },
+    { value: "bottom", label: "裤子", example: "例如：B10 深色直筒裤" },
+    { value: "shoes", label: "鞋", example: "例如：S22 棕色乐福鞋" },
     { value: "accessory", label: "配饰", example: "例如：A01 酒红围巾" },
     { value: "person", label: "人物参考", example: "例如：P01 正面半身" },
     { value: "authorization", label: "授权记录", example: "例如：商家授权截图" }
+  ];
+  const LOOK_SLOTS = [
+    { key: "outer", step: 1, label: "上衣", category: "outerwear", desc: "外套、夹克、开衫等外穿上装" },
+    { key: "inner", step: 2, label: "内搭", category: "top", desc: "衬衫、针织衫、T恤等里面穿的" },
+    { key: "bottom", step: 3, label: "裤子", category: "bottom", desc: "直筒裤、休闲裤、西裤等" },
+    { key: "shoes", step: 4, label: "鞋", category: "shoes", desc: "皮鞋、乐福鞋、休闲鞋等" }
   ];
 
   function activeDocuments() {
@@ -495,7 +502,7 @@
   }
 
   function assetCategoryLabel(value) {
-    return (ASSET_CATEGORIES.find(c => c.value === value) || { label: "其他素材" }).label;
+    return (ASSET_CATEGORIES.find(c => c.value === value) || { label: "其他素材" }).label.split("（")[0];
   }
 
   function formatBytes(n) {
@@ -510,15 +517,20 @@
     if (!main) return;
     main.querySelectorAll("#zxAssetPanel").forEach(el => el.remove());
     const docs = activeDocuments();
+    const selection = latestState.selection || {};
+    const chosenCount = LOOK_SLOTS.filter(s => {
+      const id = selection[s.key];
+      return id && docs.some(d => d.id === id && d.category === s.category);
+    }).length;
     const section = document.createElement("section");
     section.className = "zx-assets";
     section.id = "zxAssetPanel";
     const currentCategory = ASSET_CATEGORIES.find(c => c.value === assetDraft.category) || ASSET_CATEGORIES[0];
     section.innerHTML = `
       <div class="zx-assets-head">
-        <div><div class="zx-assets-kicker">第三步共享素材区</div><h2 class="zx-assets-title">服装与人物素材库</h2>
-        <p class="zx-assets-sub">你和同权同事都可以在这里直接上传。对方刷新前会自动收到更新，不需要再用微信来回传文件。</p></div>
-        <span class="zx-assets-count">当前有效 ${docs.length} 份</span>
+        <div><div class="zx-assets-kicker">第三步 · 四个独立选款框</div><h2 class="zx-assets-title">从上到下选出一整套</h2>
+        <p class="zx-assets-sub">四个框同时显示在下面：先选上衣，再向下滑选内搭、裤子和鞋。每一框只放本类图片，不会混在一起；你和同权同事的选择实时同步并自动备份。</p></div>
+        <span class="zx-assets-count">${chosenCount === 4 ? "整套已选齐" : "已完成 " + chosenCount + " / 4"}</span>
       </div>
       <div class="zx-upload">
         <label><span>素材类别</span><select id="zxAssetCategory">${ASSET_CATEGORIES.map(c => `<option value="${c.value}" ${c.value===assetDraft.category?"selected":""}>${safeText(c.label)}</option>`).join("")}</select></label>
@@ -528,16 +540,31 @@
         <div class="zx-upload-note">支持 PNG／JPG／WEBP。手机大图会自动压缩为长边最多1800像素的上传副本，原文件请自己保留。上传、移除都会自动记录备份。</div>
         <div class="zx-upload-status" id="zxAssetStatus"></div>
       </div>
-      <div class="zx-asset-grid">
-        ${docs.length ? docs.slice().reverse().map(d => `
-          <article class="zx-asset-card" data-asset-card="${safeText(d.id)}">
-            <div class="zx-asset-thumb" data-doc-id="${safeText(d.id)}"><span>正在读取预览…</span><span class="zx-asset-local">${safeText(d.categoryName || assetCategoryLabel(d.category))}</span></div>
-            <div class="zx-asset-info">
-              <div class="zx-asset-label" title="${safeText(d.label)}">${safeText(d.label || d.filename)}</div>
-              <div class="zx-asset-meta">${safeText(d.uploadedBy || "同事")} · ${safeText(formatTime(d.created_at))} · ${safeText(formatBytes(d.sizeBytes))}</div>
-              <div class="zx-asset-actions"><a class="zx-mini-btn good zx-hidden" data-download="${safeText(d.id)}" download="${safeText(d.filename || "素材图片")}">下载</a><button type="button" class="zx-mini-btn" data-retire-doc="${safeText(d.id)}">从当前流程移除</button></div>
+      <div class="zx-look-stack">
+        ${LOOK_SLOTS.map(s => {
+          const boxDocs = docs.filter(d => d.category === s.category).slice().reverse();
+          const chosen = docs.find(d => d.id === selection[s.key] && d.category === s.category);
+          return `<section class="zx-look-box ${chosen?"chosen":""}" data-look-box="${s.key}">
+            <div class="zx-look-box-head">
+              <span class="zx-look-big-step">${s.step}</span>
+              <div class="zx-look-box-copy"><div class="zx-look-box-kicker">第 ${s.step} 个框 · 共 4 个</div><h3>先选${s.label}</h3><p>${safeText(s.desc)}${chosen?" · 已选 <strong>"+safeText(chosen.label)+"</strong>":" · 尚未选择"}</p></div>
+              <span class="zx-slot-count">${boxDocs.length} 件合格候选</span>
             </div>
-          </article>`).join("") : `<div class="zx-asset-empty"><strong>共同素材库还是空的</strong>负责收集素材的同事可以先把电子版上装、下装、鞋的图片传到这里；不用改文件名，也不需要 GitHub 账号。</div>`}
+            ${boxDocs.length ? `<div class="zx-asset-grid zx-look-grid">
+              ${boxDocs.map(d => {
+                const isChosen = selection[s.key] === d.id;
+                return `<article class="zx-asset-card ${isChosen?"look-selected":""}" data-asset-card="${safeText(d.id)}">
+                  <div class="zx-asset-thumb" data-doc-id="${safeText(d.id)}"><span>正在读取预览…</span><span class="zx-asset-local">${safeText(s.label)}</span></div>
+                  <div class="zx-asset-info">
+                    <div class="zx-asset-label" title="${safeText(d.label)}">${safeText(d.label || d.filename)} ${isChosen?'<span class="zx-picked-tag">已选</span>':""}</div>
+                    <div class="zx-asset-meta">${safeText(d.uploadedBy || "同事")} · ${safeText(formatTime(d.created_at))} · ${safeText(formatBytes(d.sizeBytes))}</div>
+                    <div class="zx-asset-actions"><button type="button" class="zx-mini-btn ${isChosen?"":"good"}" data-pick-asset="${safeText(d.id)}" data-pick-slot="${s.key}">${isChosen?"取消选择":"选为"+s.label}</button><a class="zx-mini-btn good zx-hidden" data-download="${safeText(d.id)}" download="${safeText(d.filename || "素材图片")}">下载</a><button type="button" class="zx-mini-btn" data-retire-doc="${safeText(d.id)}">移除</button></div>
+                  </div>
+                </article>`;
+              }).join("")}
+            </div>` : `<div class="zx-look-box-empty"><strong>这个框暂时没有合格候选图</strong>${s.key==="bottom"?"原有 B01～B09 因不是干净裤装单品、或是其他模特上身并带水印，已自动停用。请在上方选择“裤子”类别上传干净单品图，合格后继续编号 B10 起。":"请在上方上传类别选择“"+s.label+"”，再上传清晰单品图；不合格的图片会自动停用。"}</div>`}
+          </section>`;
+        }).join("")}
       </div>`;
     const note = main.querySelector(".note");
     if (note) main.insertBefore(section, note); else main.appendChild(section);
@@ -555,6 +582,7 @@
       const files = Array.from(event.target.files || []);
       if (files.length) uploadAssetFiles(files);
     });
+    section.querySelectorAll("[data-pick-asset]").forEach(btn => btn.addEventListener("click", () => selectLookAsset(btn.dataset.pickAsset, btn.dataset.pickSlot)));
     section.querySelectorAll("[data-retire-doc]").forEach(btn => btn.addEventListener("click", () => retireDocument(btn.dataset.retireDoc)));
     hydrateAssetThumbnails(section);
   }
@@ -734,6 +762,34 @@
     }
   }
 
+  async function selectLookAsset(docId, slotKey) {
+    if (!onlineActive) return;
+    const doc = activeDocuments().find(d => d.id === docId);
+    if (!doc) return;
+    const slotDef = LOOK_SLOTS.find(s => s.key === slotKey);
+    if (!slotDef) return;
+    const currentId = (latestState.selection || {})[slotKey] || "";
+    const clearing = currentId === docId;
+    try {
+      setSync("saving", "正在保存搭配选择");
+      const data = await rpc("zx_apply", {
+        p_project_id: roomId, p_edit_key: editKey, p_actor: actor, p_action: "select_asset",
+        p_payload: { slot: slotKey, id: clearing ? "" : docId },
+        p_summary: (clearing ? "取消选择" : "选定") + slotDef.label + "：" + (doc.label || doc.filename)
+      });
+      version = Number(data.version) || version;
+      latestState = data.state || latestState;
+      setSync("ok", "已保存 · V" + version);
+      announceChange();
+      renderAssetPanel();
+      renderOnlineBar();
+      toastOnline(clearing ? "已取消" + slotDef.label + "选择" : "已选定" + slotDef.label + "：" + (doc.label || doc.filename));
+    } catch (error) {
+      setSync(connected ? "ok" : "offline", connected ? "已同步 · V" + version : "网络中断");
+      toastOnline(friendlyError(error));
+    }
+  }
+
   async function retireDocument(id) {
     const doc = (latestState.documents || []).find(d => d.id === id);
     if (!doc) return;
@@ -880,7 +936,9 @@
     return ({
       create: "新建", set_answer: "修改选择", add_comment: "新增意见",
       resolve_comment: "处理意见", add_document: "上传素材",
-      retire_document: "移除素材", restore: "恢复旧版本"
+      select_asset: "选定搭配", retire_document: "移除素材",
+      assign_labels: "统一编号", reclassify_documents: "素材分类",
+      batch_retire_documents: "自动筛选素材", restore: "恢复旧版本"
     })[action] || action;
   }
 

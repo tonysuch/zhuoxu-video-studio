@@ -96,6 +96,7 @@ begin
     'answers', '{}'::jsonb,
     'comments', '[]'::jsonb,
     'documents', '[]'::jsonb,
+    'selection', '{}'::jsonb,
     'createdBy', actor
   );
 
@@ -227,6 +228,41 @@ begin
     from jsonb_array_elements(coalesce(s->'comments','[]'::jsonb)) with ordinality as t(x, ord);
     s := jsonb_set(s, '{comments}', next_comments, true);
 
+  elsif p_action = 'select_asset' then
+    field_name := p_payload->>'slot';
+    comment_id := coalesce(p_payload->>'id', '');
+    if field_name = 'outer' then
+      new_value := 'outerwear';
+    elsif field_name = 'inner' then
+      new_value := 'top';
+    elsif field_name = 'bottom' then
+      new_value := 'bottom';
+    elsif field_name = 'shoes' then
+      new_value := 'shoes';
+    else
+      raise exception using errcode = '22023', message = 'ZX_BAD_LOOK_SLOT';
+    end if;
+    if comment_id <> '' then
+      select x into c
+      from jsonb_array_elements(coalesce(s->'documents','[]'::jsonb)) as t(x)
+      where x->>'id' = comment_id
+        and not coalesce((x->>'retired')::boolean, false)
+        and x->>'category' = new_value
+      limit 1;
+      if c is null then
+        raise exception using errcode = '22023', message = 'ZX_BAD_LOOK_ASSET';
+      end if;
+    end if;
+    s := jsonb_set(s, '{selection}', coalesce(s->'selection','{}'::jsonb), true);
+    if coalesce(s->'selection'->>field_name, '') = comment_id then
+      return jsonb_build_object('id', p.id, 'title', p.title, 'version', p.version, 'state', p.state, 'updated_at', p.updated_at, 'unchanged', true);
+    end if;
+    if comment_id = '' then
+      s := jsonb_set(s, '{selection}', (s->'selection') - field_name, true);
+    else
+      s := jsonb_set(s, array['selection', field_name], to_jsonb(comment_id), true);
+    end if;
+
   elsif p_action = 'retire_document' then
     comment_id := p_payload->>'id';
     if comment_id is null or comment_id = '' then
@@ -241,6 +277,12 @@ begin
     into next_comments
     from jsonb_array_elements(coalesce(s->'documents','[]'::jsonb)) with ordinality as t(x, ord);
     s := jsonb_set(s, '{documents}', next_comments, true);
+    if s ? 'selection' then
+      select coalesce(jsonb_object_agg(k, val), '{}'::jsonb) into c
+      from jsonb_each_text(s->'selection') as e(k, val)
+      where val <> comment_id;
+      s := jsonb_set(s, '{selection}', coalesce(c, '{}'::jsonb), true);
+    end if;
     update public.zx_assets set retired_at = now()
       where id = comment_id and project_id = p_project_id and retired_at is null;
 
@@ -478,6 +520,138 @@ begin
 end;
 $$;
 
+create or replace function public.zx_reclassify_documents(
+  p_project_id text,
+  p_edit_key text,
+  p_actor text,
+  p_categories jsonb
+)
+returns jsonb
+language plpgsql
+security definer
+set search_path = public, pg_temp
+as $$
+declare
+  p public.zx_projects;
+  s jsonb;
+  v integer;
+  actor text := left(coalesce(nullif(btrim(p_actor), ''), '同事'), 40);
+  next_documents jsonb;
+  changed_count integer := 0;
+begin
+  select * into p from public.zx_projects where id = p_project_id for update;
+  if not found or p.edit_key_hash <> md5(coalesce(p_edit_key, '')) then
+    raise exception using errcode = '28000', message = 'ZX_INVALID_KEY';
+  end if;
+  if p_categories is null or jsonb_typeof(p_categories) <> 'object' then
+    raise exception using errcode = '22023', message = 'ZX_BAD_CATEGORY_MAP';
+  end if;
+  if exists (
+    select 1 from jsonb_each_text(p_categories) as e(k, val)
+    where val not in ('person','top','outerwear','bottom','shoes','accessory','authorization')
+  ) then
+    raise exception using errcode = '22023', message = 'ZX_BAD_CATEGORY';
+  end if;
+
+  select count(*)::int into changed_count
+  from public.zx_assets
+  where project_id = p_project_id and p_categories ? id;
+  if changed_count = 0 then
+    return jsonb_build_object('id', p.id, 'title', p.title, 'version', p.version, 'state', p.state, 'updated_at', p.updated_at, 'unchanged', true);
+  end if;
+
+  update public.zx_assets a
+    set category = p_categories->>a.id
+    where a.project_id = p_project_id and p_categories ? a.id;
+
+  select coalesce(jsonb_agg(
+    case when p_categories ? (x->>'id') then
+      jsonb_set(
+        jsonb_set(x, '{category}', to_jsonb(p_categories->>(x->>'id')), true),
+        '{categoryName}',
+        to_jsonb(case p_categories->>(x->>'id')
+          when 'person' then '人物参考' when 'top' then '内搭' when 'outerwear' then '上衣／外套'
+          when 'bottom' then '裤子' when 'shoes' then '鞋' when 'accessory' then '配饰' else '授权记录' end),
+        true
+      )
+    else x end
+    order by ord
+  ), '[]'::jsonb)
+  into next_documents
+  from jsonb_array_elements(coalesce(p.state->'documents','[]'::jsonb)) with ordinality as t(x, ord);
+
+  s := jsonb_set(p.state, '{documents}', next_documents, true);
+  v := p.version + 1;
+  update public.zx_projects set state = s, version = v, updated_at = now() where id = p.id;
+  insert into public.zx_versions(project_id, version, state, actor, action, summary)
+  values (p.id, v, s, actor, 'reclassify_documents', '按四步选款重新归类 ' || changed_count || ' 份服装素材');
+  return jsonb_build_object('id', p.id, 'title', p.title, 'version', v, 'state', s, 'updated_at', now(), 'unchanged', false);
+end;
+$$;
+
+create or replace function public.zx_batch_retire_documents(
+  p_project_id text,
+  p_edit_key text,
+  p_actor text,
+  p_document_ids jsonb,
+  p_reason text
+)
+returns jsonb
+language plpgsql
+security definer
+set search_path = public, pg_temp
+as $$
+declare
+  p public.zx_projects;
+  s jsonb;
+  v integer;
+  actor text := left(coalesce(nullif(btrim(p_actor), ''), '同事'), 40);
+  reason text := left(coalesce(nullif(btrim(p_reason), ''), '自动筛选：图片不合格'), 300);
+  next_documents jsonb;
+  changed_count integer := 0;
+begin
+  select * into p from public.zx_projects where id = p_project_id for update;
+  if not found or p.edit_key_hash <> md5(coalesce(p_edit_key, '')) then
+    raise exception using errcode = '28000', message = 'ZX_INVALID_KEY';
+  end if;
+  if p_document_ids is null or jsonb_typeof(p_document_ids) <> 'array' then
+    raise exception using errcode = '22023', message = 'ZX_BAD_DOCUMENT_LIST';
+  end if;
+  select count(*)::int into changed_count
+  from public.zx_assets
+  where project_id = p_project_id and id in (select jsonb_array_elements_text(p_document_ids))
+    and retired_at is null;
+  if changed_count = 0 then
+    return jsonb_build_object('id', p.id, 'title', p.title, 'version', p.version, 'state', p.state, 'updated_at', p.updated_at, 'unchanged', true);
+  end if;
+  update public.zx_assets set retired_at = now()
+    where project_id = p_project_id
+      and id in (select jsonb_array_elements_text(p_document_ids))
+      and retired_at is null;
+  select coalesce(jsonb_agg(
+    case when (x->>'id') in (select jsonb_array_elements_text(p_document_ids))
+      and not coalesce((x->>'retired')::boolean,false)
+      then x || jsonb_build_object('retired',true,'retiredBy',actor,'retiredAt',now(),'retiredReason',reason)
+      else x end
+    order by ord
+  ), '[]'::jsonb)
+  into next_documents
+  from jsonb_array_elements(coalesce(p.state->'documents','[]'::jsonb)) with ordinality as t(x, ord);
+  s := jsonb_set(p.state, '{documents}', next_documents, true);
+  if s ? 'selection' then
+    select coalesce(jsonb_object_agg(k, val), '{}'::jsonb) into next_documents
+    from jsonb_each_text(s->'selection') as e(k, val)
+    where val not in (select jsonb_array_elements_text(p_document_ids));
+    s := jsonb_set(s, '{selection}', coalesce(next_documents, '{}'::jsonb), true);
+  end if;
+  v := p.version + 1;
+  update public.zx_projects set state = s, version = v, updated_at = now() where id = p.id;
+  insert into public.zx_versions(project_id, version, state, actor, action, summary)
+  values (p.id, v, s, actor, 'batch_retire_documents', '自动停用 ' || changed_count || ' 份不合格素材：' || reason);
+  return jsonb_build_object('id', p.id, 'title', p.title, 'version', v, 'state', s, 'updated_at', now(), 'unchanged', false);
+end;
+$$;
+
 create or replace function public.zx_get_versions(
   p_project_id text,
   p_edit_key text,
@@ -512,6 +686,8 @@ revoke all on function public.zx_apply(text,text,text,text,jsonb,text) from publ
 revoke all on function public.zx_upload_document(text,text,text,text,text,text,text,text,text) from public;
 revoke all on function public.zx_get_document(text,text,text) from public;
 revoke all on function public.zx_assign_document_labels(text,text,text,jsonb) from public;
+revoke all on function public.zx_reclassify_documents(text,text,text,jsonb) from public;
+revoke all on function public.zx_batch_retire_documents(text,text,text,jsonb,text) from public;
 revoke all on function public.zx_get_versions(text,text,integer) from public;
 
 grant execute on function public.zx_create_project(text,text,text,text) to anon, authenticated;
@@ -520,4 +696,6 @@ grant execute on function public.zx_apply(text,text,text,text,jsonb,text) to ano
 grant execute on function public.zx_upload_document(text,text,text,text,text,text,text,text,text) to anon, authenticated;
 grant execute on function public.zx_get_document(text,text,text) to anon, authenticated;
 grant execute on function public.zx_assign_document_labels(text,text,text,jsonb) to anon, authenticated;
+grant execute on function public.zx_reclassify_documents(text,text,text,jsonb) to anon, authenticated;
+grant execute on function public.zx_batch_retire_documents(text,text,text,jsonb,text) to anon, authenticated;
 grant execute on function public.zx_get_versions(text,text,integer) to anon, authenticated;
