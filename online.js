@@ -18,7 +18,7 @@
   let projectTitle = "视频制作项目";
   let actor = localStorage.getItem(ACTOR_KEY) || "";
   let version = 0;
-  let latestState = { answers: {}, comments: [], documents: [] };
+  let latestState = { answers: {}, comments: [], documents: [], selection: {} };
   let cloudAnswers = {};
   let connected = false;
   let syncRunning = false;
@@ -364,7 +364,8 @@
     latestState = {
       answers: remoteAnswers,
       comments: Array.isArray(remoteState.comments) ? remoteState.comments : [],
-      documents: Array.isArray(remoteState.documents) ? remoteState.documents : []
+      documents: Array.isArray(remoteState.documents) ? remoteState.documents : [],
+      selection: remoteState.selection && typeof remoteState.selection === "object" ? remoteState.selection : {}
     };
     cloudAnswers = { ...remoteAnswers };
 
