@@ -208,6 +208,10 @@
   box-shadow:0 6px 16px rgba(23,58,50,.045)
 }
 .zx-look-box.chosen{border-color:#78aa96;background:#f6fbf8;box-shadow:0 8px 20px rgba(29,107,85,.1)}
+.zx-generated-box{border-color:#cfb27a;background:#fffaf0}
+.zx-generated-box .zx-look-big-step{background:#b38a45;color:#fff}
+.zx-generated-box.chosen{border-color:#78aa96;background:#f6fbf8}
+.zx-generated-box.chosen .zx-look-big-step{background:#1d6b55}
 .zx-look-box-head{display:flex;align-items:center;gap:12px;margin-bottom:2px}
 .zx-look-big-step{
   width:42px;height:42px;border-radius:14px;display:grid;place-items:center;flex:none;background:var(--ink);color:#fffaf0;

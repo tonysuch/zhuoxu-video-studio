@@ -486,6 +486,7 @@
     { value: "top", label: "内搭（衬衫／针织／T恤）", example: "例如：T35 浅色针织" },
     { value: "bottom", label: "裤子", example: "例如：B10 深色直筒裤" },
     { value: "shoes", label: "鞋", example: "例如：S22 棕色乐福鞋" },
+    { value: "generated", label: "AI生成候选图（供共同挑选）", example: "例如：G01 主造型候选" },
     { value: "accessory", label: "配饰", example: "例如：A01 酒红围巾" },
     { value: "person", label: "人物参考", example: "例如：P01 正面半身" },
     { value: "authorization", label: "授权记录", example: "例如：商家授权截图" }
@@ -496,6 +497,7 @@
     { key: "bottom", step: 3, label: "裤子", category: "bottom", desc: "直筒裤、休闲裤、西裤等" },
     { key: "shoes", step: 4, label: "鞋", category: "shoes", desc: "皮鞋、乐福鞋、休闲鞋等" }
   ];
+  const RESULT_SLOT = { key: "result", label: "成片用图", category: "generated" };
 
   function activeDocuments() {
     return (latestState.documents || []).filter(d => !d.retired);
@@ -522,6 +524,8 @@
       const id = selection[s.key];
       return id && docs.some(d => d.id === id && d.category === s.category);
     }).length;
+    const generatedDocs = docs.filter(d => d.category === "generated").slice().reverse();
+    const chosenResult = generatedDocs.find(d => d.id === selection.result);
     const section = document.createElement("section");
     section.className = "zx-assets";
     section.id = "zxAssetPanel";
@@ -565,6 +569,26 @@
             </div>` : `<div class="zx-look-box-empty"><strong>这个框暂时没有合格候选图</strong>${s.key==="bottom"?"原有 B01～B09 因不是干净裤装单品、或是其他模特上身并带水印，已自动停用。请在上方选择“裤子”类别上传干净单品图，合格后继续编号 B10 起。":"请在上方上传类别选择“"+s.label+"”，再上传清晰单品图；不合格的图片会自动停用。"}</div>`}
           </section>`;
         }).join("")}
+        <section class="zx-look-box zx-generated-box ${chosenResult?"chosen":""}" data-look-box="generated">
+          <div class="zx-look-box-head">
+            <span class="zx-look-big-step">G</span>
+            <div class="zx-look-box-copy"><div class="zx-look-box-kicker">AI生成结果 · 共同查看后再决定</div><h3>生成候选图</h3><p>生成的每张图都上传到这里，按 G01、G02… 编号并保留备份。点击可看完整大图；双方比较后，只把通过的一张标为“成片用图”。${chosenResult?" 当前成片用图：<strong>"+safeText(chosenResult.label)+"</strong>":" 当前尚未选定。"}</p></div>
+            <span class="zx-slot-count">${generatedDocs.length} 张生成候选</span>
+          </div>
+          ${generatedDocs.length ? `<div class="zx-asset-grid zx-look-grid">
+            ${generatedDocs.map(d => {
+              const isChosen = selection.result === d.id;
+              return `<article class="zx-asset-card ${isChosen?"look-selected":""}" data-asset-card="${safeText(d.id)}">
+                <div class="zx-asset-thumb" data-doc-id="${safeText(d.id)}"><span>正在读取预览…</span><span class="zx-asset-local">生成候选</span></div>
+                <div class="zx-asset-info">
+                  <div class="zx-asset-label" title="${safeText(d.label)}">${safeText(d.label || d.filename)} ${isChosen?'<span class="zx-picked-tag">成片用图</span>':""}</div>
+                  <div class="zx-asset-meta">${safeText(d.uploadedBy || "同事")} · ${safeText(formatTime(d.created_at))} · ${safeText(formatBytes(d.sizeBytes))}</div>
+                  <div class="zx-asset-actions"><button type="button" class="zx-mini-btn ${isChosen?"":"good"}" data-pick-asset="${safeText(d.id)}" data-pick-slot="result">${isChosen?"取消标记":"选为成片用图"}</button><a class="zx-mini-btn good zx-hidden" data-download="${safeText(d.id)}" download="${safeText(d.filename || "生成候选图")}">下载</a><button type="button" class="zx-mini-btn" data-retire-doc="${safeText(d.id)}">移除</button></div>
+                </div>
+              </article>`;
+            }).join("")}
+          </div>` : `<div class="zx-look-box-empty"><strong>还没有生成候选图</strong>生成开始后，每张结果都会自动放进这里，不会只留在某个人的电脑或聊天里。双方可以逐张放大比较、提意见，再选定最终用于视频的一张。</div>`}
+        </section>
       </div>`;
     const note = main.querySelector(".note");
     if (note) main.insertBefore(section, note); else main.appendChild(section);
@@ -766,7 +790,7 @@
     if (!onlineActive) return;
     const doc = activeDocuments().find(d => d.id === docId);
     if (!doc) return;
-    const slotDef = LOOK_SLOTS.find(s => s.key === slotKey);
+    const slotDef = slotKey === "result" ? RESULT_SLOT : LOOK_SLOTS.find(s => s.key === slotKey);
     if (!slotDef) return;
     const currentId = (latestState.selection || {})[slotKey] || "";
     const clearing = currentId === docId;

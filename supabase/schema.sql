@@ -30,7 +30,7 @@ create index if not exists zx_versions_project_version_idx
 create table if not exists public.zx_assets (
   id text primary key check (id ~ '^[a-z0-9-]{8,80}$'),
   project_id text not null references public.zx_projects(id) on delete restrict,
-  category text not null check (category in ('person','top','outerwear','bottom','shoes','accessory','authorization')),
+  category text not null check (category in ('person','top','outerwear','bottom','shoes','accessory','authorization','generated')),
   label text not null default '',
   filename text not null,
   mime_type text not null check (mime_type in ('image/png','image/jpeg','image/webp')),
@@ -42,6 +42,11 @@ create table if not exists public.zx_assets (
 );
 
 create index if not exists zx_assets_project_idx on public.zx_assets(project_id, created_at);
+
+-- 兼容已经在运行的项目：为素材表加入 AI 生成候选图类别。
+alter table public.zx_assets drop constraint if exists zx_assets_category_check;
+alter table public.zx_assets add constraint zx_assets_category_check
+  check (category in ('person','top','outerwear','bottom','shoes','accessory','authorization','generated'));
 
 alter table public.zx_projects enable row level security;
 alter table public.zx_versions enable row level security;
@@ -239,6 +244,8 @@ begin
       new_value := 'bottom';
     elsif field_name = 'shoes' then
       new_value := 'shoes';
+    elsif field_name = 'result' then
+      new_value := 'generated';
     else
       raise exception using errcode = '22023', message = 'ZX_BAD_LOOK_SLOT';
     end if;
@@ -372,7 +379,7 @@ begin
   if p_document_id is null or p_document_id !~ '^[a-z0-9-]{8,80}$' then
     raise exception using errcode = '22023', message = 'ZX_BAD_DOCUMENT_ID';
   end if;
-  if p_category not in ('person','top','outerwear','bottom','shoes','accessory','authorization') then
+  if p_category not in ('person','top','outerwear','bottom','shoes','accessory','authorization','generated') then
     raise exception using errcode = '22023', message = 'ZX_BAD_CATEGORY';
   end if;
   if p_mime_type not in ('image/png','image/jpeg','image/webp') then
@@ -398,6 +405,7 @@ begin
     when 'bottom' then '下装'
     when 'shoes' then '鞋'
     when 'accessory' then '配饰'
+    when 'generated' then 'AI生成候选图'
     else '授权记录'
   end;
 
@@ -548,7 +556,7 @@ begin
   end if;
   if exists (
     select 1 from jsonb_each_text(p_categories) as e(k, val)
-    where val not in ('person','top','outerwear','bottom','shoes','accessory','authorization')
+    where val not in ('person','top','outerwear','bottom','shoes','accessory','authorization','generated')
   ) then
     raise exception using errcode = '22023', message = 'ZX_BAD_CATEGORY';
   end if;
@@ -571,7 +579,8 @@ begin
         '{categoryName}',
         to_jsonb(case p_categories->>(x->>'id')
           when 'person' then '人物参考' when 'top' then '内搭' when 'outerwear' then '上衣／外套'
-          when 'bottom' then '裤子' when 'shoes' then '鞋' when 'accessory' then '配饰' else '授权记录' end),
+          when 'bottom' then '裤子' when 'shoes' then '鞋' when 'accessory' then '配饰'
+          when 'generated' then 'AI生成候选图' else '授权记录' end),
         true
       )
     else x end
