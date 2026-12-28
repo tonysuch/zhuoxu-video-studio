@@ -485,20 +485,20 @@
   };
 
   const ASSET_CATEGORIES = [
-    { value: "outerwear", label: "上衣（外套／夹克／开衫）", example: "例如：T34 藏蓝夹克" },
-    { value: "top", label: "内搭（衬衫／针织／T恤）", example: "例如：T35 浅色针织" },
+    { value: "outerwear", label: "外套（夹克／开衫等）", example: "例如：T34 藏蓝夹克" },
+    { value: "top", label: "打底（衬衫／针织／T恤）", example: "例如：T35 浅色针织" },
     { value: "bottom", label: "裤子", example: "例如：B10 深色直筒裤" },
-    { value: "shoes", label: "鞋", example: "例如：S22 棕色乐福鞋" },
+    { value: "shoes", label: "鞋子", example: "例如：S22 棕色乐福鞋" },
     { value: "base_model", label: "基础模特（穿衣前人物底图）", example: "例如：基础模特正面全身" },
     { value: "accessory", label: "配饰", example: "例如：A01 酒红围巾" },
     { value: "person", label: "人物参考", example: "例如：P01 正面半身" },
     { value: "authorization", label: "授权记录", example: "例如：商家授权截图" }
   ];
   const LOOK_SLOTS = [
-    { key: "outer", step: 1, label: "上衣", category: "outerwear", desc: "外套、夹克、开衫等外穿上装" },
-    { key: "inner", step: 2, label: "内搭", category: "top", desc: "衬衫、针织衫、T恤等里面穿的" },
+    { key: "outer", step: 1, label: "外套", category: "outerwear", desc: "夹克、开衫等外穿上装" },
+    { key: "inner", step: 2, label: "打底", category: "top", desc: "衬衫、针织衫、T恤等里面穿的" },
     { key: "bottom", step: 3, label: "裤子", category: "bottom", desc: "直筒裤、休闲裤、西裤等" },
-    { key: "shoes", step: 4, label: "鞋", category: "shoes", desc: "皮鞋、乐福鞋、休闲鞋等" }
+    { key: "shoes", step: 4, label: "鞋子", category: "shoes", desc: "皮鞋、乐福鞋、休闲鞋等" }
   ];
   const RESULT_SLOT = { key: "result", label: "成片用图", category: "generated" };
   const MODEL_SLOT = { key: "model", label: "基础模特", category: "base_model" };
@@ -536,8 +536,8 @@
     const currentCategory = ASSET_CATEGORIES.find(c => c.value === assetDraft.category) || ASSET_CATEGORIES[0];
     section.innerHTML = `
       <div class="zx-assets-head">
-        <div><div class="zx-assets-kicker">第三步 · 素材选择</div><h2 class="zx-assets-title">选基础模特，再从上到下选衣服</h2>
-        <p class="zx-assets-sub">先选上衣，再向下滑选内搭、裤子和鞋；最下方单独保留“基础模特（穿衣前）”底图。穿衣后的G系列生成结果不在这里，而是在第四步。</p></div>
+        <div><div class="zx-assets-kicker">第三步 · 素材选择</div><h2 class="zx-assets-title">按顺序选择整身搭配</h2>
+        <p class="zx-assets-sub">从上到下依次是外套、打底、裤子、鞋子；最下方单独保留“基础模特（穿衣前）”底图。穿衣后的G系列生成结果不在这里，而是在第四步。</p></div>
         <span class="zx-assets-count">${chosenCount === 4 ? "整套已选齐" : "已完成 " + chosenCount + " / 4"}</span>
       </div>
       <div class="zx-upload">
@@ -555,7 +555,7 @@
           return `<section class="zx-look-box ${chosen?"chosen":""}" data-look-box="${s.key}">
             <div class="zx-look-box-head">
               <span class="zx-look-big-step">${s.step}</span>
-              <div class="zx-look-box-copy"><div class="zx-look-box-kicker">第 ${s.step} 个框 · 共 4 个</div><h3>先选${s.label}</h3><p>${safeText(s.desc)}${chosen?" · 已选 <strong>"+safeText(chosen.label)+"</strong>":" · 尚未选择"}</p></div>
+              <div class="zx-look-box-copy"><div class="zx-look-box-kicker">第 ${s.step} 个框 · 共 4 个</div><h3>${s.label}</h3><p>${safeText(s.desc)}${chosen?" · 已选 <strong>"+safeText(chosen.label)+"</strong>":" · 尚未选择"}</p></div>
               <span class="zx-slot-count">${boxDocs.length} 件合格候选</span>
             </div>
             ${boxDocs.length ? `<div class="zx-asset-grid zx-look-grid">
@@ -591,7 +591,7 @@
                 </div>
               </article>`;
             }).join("")}
-          </div>` : `<div class="zx-look-box-empty"><strong>还没有基础模特底图</strong>未穿衣的数字人底图上传后会放在这里，与上衣、内搭、裤子、鞋一起作为第三步的原始素材。</div>`}
+          </div>` : `<div class="zx-look-box-empty"><strong>还没有基础模特底图</strong>未穿衣的数字人底图上传后会放在这里，与外套、打底、裤子、鞋子一起作为第三步的原始素材。</div>`}
         </section>
       </div>`;
     const note = main.querySelector(".note");
@@ -654,7 +654,7 @@
             </div>
           </article>`;
         }).join("")}
-      </div>` : `<div class="zx-look-box-empty"><strong>第四步还没有AI生成候选图</strong>实际生成的人物试穿图上传后只会出现在这里，不会混进上衣、内搭、裤子、鞋的原始素材框。</div>`}
+      </div>` : `<div class="zx-look-box-empty"><strong>第四步还没有AI生成候选图</strong>实际生成的人物试穿图上传后只会出现在这里，不会混进外套、打底、裤子、鞋子的原始素材框。</div>`}
       <div class="note" style="margin-top:14px">点击任意生成图可看完整大图；G01等失败候选也保留在这里方便对比，但只有标记“成片用图”的一张进入后续视频。</div>`;
     const note = main.querySelector(":scope > .note");
     if (note) main.insertBefore(section, note); else main.appendChild(section);
