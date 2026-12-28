@@ -533,7 +533,6 @@
     const section = document.createElement("section");
     section.className = "zx-assets";
     section.id = "zxAssetPanel";
-    const currentCategory = ASSET_CATEGORIES.find(c => c.value === assetDraft.category) || ASSET_CATEGORIES[0];
     section.innerHTML = `
       <div class="zx-assets-head">
         <div><div class="zx-assets-kicker">第三步 · 素材选择</div><h2 class="zx-assets-title">按顺序选择整身搭配</h2>
@@ -542,7 +541,7 @@
       </div>
       <div class="zx-upload">
         <label><span>素材类别</span><select id="zxAssetCategory">${ASSET_CATEGORIES.map(c => `<option value="${c.value}" ${c.value===assetDraft.category?"selected":""}>${safeText(c.label)}</option>`).join("")}</select></label>
-        <label><span>编号或名称（可留空）</span><input type="text" id="zxAssetLabel" maxlength="50" value="${safeText(assetDraft.label)}" placeholder="${safeText(currentCategory.example)}"></label>
+        <label><span>编号（系统自动生成）</span><input type="text" id="zxAssetLabel" readonly value="" placeholder="上传后自动编号，无需填写"></label>
         <button type="button" class="zx-online-btn primary" id="zxAssetPick" ${assetUploading ? "disabled" : ""}>选择图片</button>
         <input type="file" id="zxAssetFile" accept="image/png,image/jpeg,image/webp" multiple hidden>
         <div class="zx-upload-note">支持 PNG／JPG／WEBP。手机大图会自动压缩为长边最多1800像素的上传副本，原文件请自己保留。上传、移除都会自动记录备份。</div>
@@ -601,10 +600,8 @@
     const labelEl = document.getElementById("zxAssetLabel");
     categoryEl.addEventListener("change", () => {
       assetDraft.category = categoryEl.value;
-      const c = ASSET_CATEGORIES.find(x => x.value === assetDraft.category) || ASSET_CATEGORIES[0];
-      labelEl.placeholder = c.example;
+      labelEl.placeholder = "上传后自动编号，无需填写";
     });
-    labelEl.addEventListener("input", () => { assetDraft.label = labelEl.value; });
     document.getElementById("zxAssetPick").addEventListener("click", () => document.getElementById("zxAssetFile").click());
     document.getElementById("zxAssetFile").addEventListener("change", event => {
       const files = Array.from(event.target.files || []);
@@ -798,7 +795,7 @@
   async function uploadAssetFiles(files) {
     if (assetUploading || !onlineActive) return;
     assetUploading = true;
-    let ok = 0, failed = 0;
+    let ok = 0, failed = 0, lastAssigned = "";
     const pick = document.getElementById("zxAssetPick"); if (pick) pick.disabled = true;
     try {
       for (let i = 0; i < files.length; i++) {
@@ -818,6 +815,8 @@
           version = Number(data.version) || version;
           latestState = data.state || latestState;
           projectTitle = data.title || projectTitle;
+          const savedDoc = (data.state && data.state.documents) ? data.state.documents[data.state.documents.length - 1] : null;
+          if (savedDoc && /^\d+$/.test(String(savedDoc.label || ""))) lastAssigned = savedDoc.label;
           ok++;
           setSync("ok", "已保存 · V" + version);
           announceChange();
@@ -833,7 +832,7 @@
       renderAssetPanel();
       renderGeneratedPanel();
       if (drawerKind === "history") loadVersionsAndRender(false);
-      if (ok) toastOnline(`已上传 ${ok} 份素材，双方页面会自动同步`);
+      if (ok) toastOnline(`已上传 ${ok} 份素材${lastAssigned ? "，自动编号：" + lastAssigned : ""}，双方页面自动同步`);
       if (failed) {
         const still = document.getElementById("zxAssetStatus");
         if (still) { still.textContent = `有 ${failed} 份没有上传成功，请检查格式、大小或网络后重试。`; still.classList.add("show"); }

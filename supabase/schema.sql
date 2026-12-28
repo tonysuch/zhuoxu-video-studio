@@ -373,6 +373,8 @@ declare
   n integer;
   d jsonb;
   category_name text;
+  next_number integer;
+  simple_ext text;
 begin
   select * into p from public.zx_projects where id = p_project_id for update;
   if not found or p.edit_key_hash <> md5(coalesce(p_edit_key, '')) then
@@ -395,6 +397,18 @@ begin
   n := octet_length(decoded);
   if n <= 0 or n > 3145728 then
     raise exception using errcode = '22023', message = 'ZX_FILE_TOO_LARGE';
+  end if;
+
+  -- 第三步服装和鞋统一只显示连续数字，忽略用户填写的颜色、材质、款式或原始文件名。
+  if p_category in ('outerwear','top','bottom','shoes','accessory') then
+    select coalesce(max(case when a.label ~ '^[0-9]+$' then a.label::integer else 0 end), 0) + 1
+      into next_number
+      from public.zx_assets a
+      where a.project_id = p_project_id
+        and a.category in ('outerwear','top','bottom','shoes','accessory');
+    label := next_number::text;
+    simple_ext := case p_mime_type when 'image/png' then '.png' when 'image/webp' then '.webp' else '.jpg' end;
+    fname := label || simple_ext;
   end if;
 
   insert into public.zx_assets(id, project_id, category, label, filename, mime_type, size_bytes, data, uploaded_by)
@@ -510,12 +524,30 @@ begin
   end if;
 
   update public.zx_assets a
-    set label = left(btrim(coalesce(p_labels->>a.id, a.label)), 50)
+    set label = left(btrim(coalesce(p_labels->>a.id, a.label)), 50),
+        filename = case
+          when p_labels->>a.id ~ '^[0-9]+$' then
+            left(btrim(p_labels->>a.id), 50) ||
+            case a.mime_type when 'image/png' then '.png' when 'image/webp' then '.webp' else '.jpg' end
+          else a.filename
+        end
     where a.project_id = p_project_id and p_labels ? a.id;
 
   select coalesce(jsonb_agg(
     case when p_labels ? (x->>'id')
-      then jsonb_set(x, '{label}', to_jsonb(left(btrim(p_labels->>(x->>'id')), 50)), true)
+      then jsonb_set(
+        jsonb_set(x, '{label}', to_jsonb(left(btrim(p_labels->>(x->>'id')), 50)), true),
+        '{filename}',
+        to_jsonb(
+          case
+            when p_labels->>(x->>'id') ~ '^[0-9]+$' then
+              left(btrim(p_labels->>(x->>'id')), 50) ||
+              case x->>'mimeType' when 'image/png' then '.png' when 'image/webp' then '.webp' else '.jpg' end
+            else x->>'filename'
+          end
+        ),
+        true
+      )
       else x end
     order by ord
   ), '[]'::jsonb)
