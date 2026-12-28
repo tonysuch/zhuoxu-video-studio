@@ -384,6 +384,7 @@
     originalRender();
     applyingRemote = false;
     renderAssetPanel();
+    renderGeneratedPanel();
 
     if (ui.syncText) {
       setSync("ok", "已同步 · V" + version);
@@ -479,6 +480,7 @@
     originalRender();
     renderOnlineBar();
     renderAssetPanel();
+    renderGeneratedPanel();
     refreshOpenDrawer();
   };
 
@@ -487,7 +489,6 @@
     { value: "top", label: "内搭（衬衫／针织／T恤）", example: "例如：T35 浅色针织" },
     { value: "bottom", label: "裤子", example: "例如：B10 深色直筒裤" },
     { value: "shoes", label: "鞋", example: "例如：S22 棕色乐福鞋" },
-    { value: "generated", label: "AI生成候选图（供共同挑选）", example: "例如：G01 主造型候选" },
     { value: "accessory", label: "配饰", example: "例如：A01 酒红围巾" },
     { value: "person", label: "人物参考", example: "例如：P01 正面半身" },
     { value: "authorization", label: "授权记录", example: "例如：商家授权截图" }
@@ -525,8 +526,6 @@
       const id = selection[s.key];
       return id && docs.some(d => d.id === id && d.category === s.category);
     }).length;
-    const generatedDocs = docs.filter(d => d.category === "generated").slice().reverse();
-    const chosenResult = generatedDocs.find(d => d.id === selection.result);
     const section = document.createElement("section");
     section.className = "zx-assets";
     section.id = "zxAssetPanel";
@@ -570,26 +569,6 @@
             </div>` : `<div class="zx-look-box-empty"><strong>这个框暂时没有合格候选图</strong>${s.key==="bottom"?"原有 B01～B09 因不是干净裤装单品、或是其他模特上身并带水印，已自动停用。请在上方选择“裤子”类别上传干净单品图，合格后继续编号 B10 起。":"请在上方上传类别选择“"+s.label+"”，再上传清晰单品图；不合格的图片会自动停用。"}</div>`}
           </section>`;
         }).join("")}
-        <section class="zx-look-box zx-generated-box ${chosenResult?"chosen":""}" data-look-box="generated">
-          <div class="zx-look-box-head">
-            <span class="zx-look-big-step">G</span>
-            <div class="zx-look-box-copy"><div class="zx-look-box-kicker">AI生成结果 · 共同查看后再决定</div><h3>生成候选图</h3><p>生成的每张图都上传到这里，按 G01、G02… 编号并保留备份。点击可看完整大图；双方比较后，只把通过的一张标为“成片用图”。${chosenResult?" 当前成片用图：<strong>"+safeText(chosenResult.label)+"</strong>":" 当前尚未选定。"}</p></div>
-            <span class="zx-slot-count">${generatedDocs.length} 张生成候选</span>
-          </div>
-          ${generatedDocs.length ? `<div class="zx-asset-grid zx-look-grid">
-            ${generatedDocs.map(d => {
-              const isChosen = selection.result === d.id;
-              return `<article class="zx-asset-card ${isChosen?"look-selected":""}" data-asset-card="${safeText(d.id)}">
-                <div class="zx-asset-thumb" data-doc-id="${safeText(d.id)}"><span>正在读取预览…</span><span class="zx-asset-local">生成候选</span></div>
-                <div class="zx-asset-info">
-                  <div class="zx-asset-label" title="${safeText(d.label)}">${safeText(d.label || d.filename)} ${isChosen?'<span class="zx-picked-tag">成片用图</span>':""}</div>
-                  <div class="zx-asset-meta">${safeText(d.uploadedBy || "同事")} · ${safeText(formatTime(d.created_at))} · ${safeText(formatBytes(d.sizeBytes))}</div>
-                  <div class="zx-asset-actions"><button type="button" class="zx-mini-btn ${isChosen?"":"good"}" data-pick-asset="${safeText(d.id)}" data-pick-slot="result">${isChosen?"取消标记":"选为成片用图"}</button><a class="zx-mini-btn good zx-hidden" data-download="${safeText(d.id)}" download="${safeText(d.filename || "生成候选图")}">下载</a><button type="button" class="zx-mini-btn" data-retire-doc="${safeText(d.id)}">移除</button></div>
-                </div>
-              </article>`;
-            }).join("")}
-          </div>` : `<div class="zx-look-box-empty"><strong>还没有生成候选图</strong>生成开始后，每张结果都会自动放进这里，不会只留在某个人的电脑或聊天里。双方可以逐张放大比较、提意见，再选定最终用于视频的一张。</div>`}
-        </section>
       </div>`;
     const note = main.querySelector(".note");
     if (note) main.insertBefore(section, note); else main.appendChild(section);
@@ -607,6 +586,56 @@
       const files = Array.from(event.target.files || []);
       if (files.length) uploadAssetFiles(files);
     });
+    section.querySelectorAll("[data-pick-asset]").forEach(btn => btn.addEventListener("click", () => selectLookAsset(btn.dataset.pickAsset, btn.dataset.pickSlot)));
+    section.querySelectorAll("[data-retire-doc]").forEach(btn => btn.addEventListener("click", () => retireDocument(btn.dataset.retireDoc)));
+    hydrateAssetThumbnails(section);
+  }
+
+  function renderGeneratedPanel() {
+    if (!onlineActive || state.current !== 3) return;
+    const main = document.getElementById("main");
+    if (!main) return;
+    main.querySelectorAll("#zxGeneratedPanel").forEach(el => el.remove());
+    // 第四步是主线中的“验收 AI 照片”，不再重复显示旧的生成策略选项卡。
+    const stepTitle = main.querySelector("h1");
+    if (stepTitle) stepTitle.textContent = "选择实际生成的AI穿衣照片";
+    const stepHint = main.querySelector(".hint");
+    if (stepHint) stepHint.textContent = "第三步选好人物和整套服装后，实际生成的照片全部汇总到这里。你和同事一起看完整大图，比较后选定一张作为后续视频使用的AI照片。";
+    const oldOptions = main.querySelector(":scope > .options");
+    if (oldOptions) oldOptions.remove();
+    const stepNote = main.querySelector(":scope > .note");
+    if (stepNote) stepNote.textContent = "生成失败的图片也保留在这里作对比，不删除；只有标记为“成片用图”的那一张进入后续关键镜头和成片。";
+    const docs = activeDocuments().filter(d => d.category === "generated").slice().reverse();
+    const selection = latestState.selection || {};
+    const chosenResult = docs.find(d => d.id === selection.result);
+    const section = document.createElement("section");
+    section.className = "zx-assets zx-generated-panel";
+    section.id = "zxGeneratedPanel";
+    section.innerHTML = `
+      <div class="zx-assets-head">
+        <div><div class="zx-assets-kicker">第四步 · AI生成照片及素材</div><h2 class="zx-assets-title">AI穿衣整体效果候选</h2>
+        <p class="zx-assets-sub">这里只放AI实际生成的人物穿衣图，不再和第三步的服装原始素材混在一起。每张图按 G01、G02… 编号，双方都能看完整大图、提意见；通过后标记为“成片用图”。</p></div>
+        <span class="zx-assets-count">${chosenResult ? "已选定成片用图" : "等待共同挑选"} · ${docs.length} 张</span>
+      </div>
+      ${chosenResult ? `<div class="zx-generated-current"><span class="zx-look-big-step">G</span><div><strong>当前成片用图：${safeText(chosenResult.label)}</strong><small>由 ${safeText(chosenResult.uploadedBy || "同事")} 上传 · ${safeText(formatTime(chosenResult.created_at))} · 每次改选都会保留历史备份</small></div></div>` : ""}
+      ${docs.length ? `<div class="zx-asset-grid zx-generated-grid">
+        ${docs.map(d => {
+          const isChosen = selection.result === d.id;
+          return `<article class="zx-asset-card ${isChosen?"look-selected":""}" data-asset-card="${safeText(d.id)}">
+            <div class="zx-asset-thumb" data-doc-id="${safeText(d.id)}"><span>正在读取完整预览…</span><span class="zx-asset-local">AI生成候选</span></div>
+            <div class="zx-asset-info">
+              <div class="zx-asset-label" title="${safeText(d.label)}">${safeText(d.label || d.filename)} ${isChosen?'<span class="zx-picked-tag">成片用图</span>':""}</div>
+              <div class="zx-asset-meta">${safeText(d.uploadedBy || "同事")} · ${safeText(formatTime(d.created_at))} · ${safeText(formatBytes(d.sizeBytes))}</div>
+              <div class="zx-asset-actions"><button type="button" class="zx-mini-btn ${isChosen?"":"good"}" data-pick-asset="${safeText(d.id)}" data-pick-slot="result">${isChosen?"取消标记":"选为成片用图"}</button><a class="zx-mini-btn good zx-hidden" data-download="${safeText(d.id)}" download="${safeText(d.filename || "生成候选图")}">下载</a><button type="button" class="zx-mini-btn" data-retire-doc="${safeText(d.id)}">移除</button></div>
+            </div>
+          </article>`;
+        }).join("")}
+      </div>` : `<div class="zx-look-box-empty"><strong>第四步还没有AI生成候选图</strong>实际生成的人物试穿图上传后只会出现在这里，不会混进上衣、内搭、裤子、鞋的原始素材框。</div>`}
+      <div class="note" style="margin-top:14px">点击任意生成图可看完整大图；G01等失败候选也保留在这里方便对比，但只有标记“成片用图”的一张进入后续视频。</div>`;
+    const note = main.querySelector(":scope > .note");
+    if (note) main.insertBefore(section, note); else main.appendChild(section);
+    const navStatus = main.querySelector(".nav-status");
+    if (navStatus) navStatus.textContent = chosenResult ? "已选定成片用图：" + chosenResult.label.split("｜")[0] : "请先从生成候选图中选定一张";
     section.querySelectorAll("[data-pick-asset]").forEach(btn => btn.addEventListener("click", () => selectLookAsset(btn.dataset.pickAsset, btn.dataset.pickSlot)));
     section.querySelectorAll("[data-retire-doc]").forEach(btn => btn.addEventListener("click", () => retireDocument(btn.dataset.retireDoc)));
     hydrateAssetThumbnails(section);
@@ -778,6 +807,7 @@
       assetUploading = false;
       assetDraft.label = "";
       renderAssetPanel();
+      renderGeneratedPanel();
       if (drawerKind === "history") loadVersionsAndRender(false);
       if (ok) toastOnline(`已上传 ${ok} 份素材，双方页面会自动同步`);
       if (failed) {
@@ -807,6 +837,7 @@
       setSync("ok", "已保存 · V" + version);
       announceChange();
       renderAssetPanel();
+      renderGeneratedPanel();
       renderOnlineBar();
       toastOnline(clearing ? "已取消" + slotDef.label + "选择" : "已选定" + slotDef.label + "：" + (doc.label || doc.filename));
     } catch (error) {
@@ -829,6 +860,7 @@
       setSync("ok", "已保存 · V" + version);
       announceChange();
       renderAssetPanel();
+      renderGeneratedPanel();
       renderOnlineBar();
       toastOnline("已从当前流程移除；之前的备份仍保留");
     } catch (error) { toastOnline(friendlyError(error)); }
@@ -1006,6 +1038,7 @@
       originalRender();
       applyingRemote = false;
       renderAssetPanel();
+      renderGeneratedPanel();
       setSync("ok", "已恢复并保存为 V" + version);
       announceChange();
       versionCache = null;
