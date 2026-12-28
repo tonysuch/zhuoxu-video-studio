@@ -489,6 +489,7 @@
     { value: "top", label: "内搭（衬衫／针织／T恤）", example: "例如：T35 浅色针织" },
     { value: "bottom", label: "裤子", example: "例如：B10 深色直筒裤" },
     { value: "shoes", label: "鞋", example: "例如：S22 棕色乐福鞋" },
+    { value: "base_model", label: "基础模特（穿衣前人物底图）", example: "例如：基础模特正面全身" },
     { value: "accessory", label: "配饰", example: "例如：A01 酒红围巾" },
     { value: "person", label: "人物参考", example: "例如：P01 正面半身" },
     { value: "authorization", label: "授权记录", example: "例如：商家授权截图" }
@@ -500,6 +501,7 @@
     { key: "shoes", step: 4, label: "鞋", category: "shoes", desc: "皮鞋、乐福鞋、休闲鞋等" }
   ];
   const RESULT_SLOT = { key: "result", label: "成片用图", category: "generated" };
+  const MODEL_SLOT = { key: "model", label: "基础模特", category: "base_model" };
 
   function activeDocuments() {
     return (latestState.documents || []).filter(d => !d.retired);
@@ -526,14 +528,16 @@
       const id = selection[s.key];
       return id && docs.some(d => d.id === id && d.category === s.category);
     }).length;
+    const baseModelDocs = docs.filter(d => d.category === "base_model").slice().reverse();
+    const chosenModel = baseModelDocs.find(d => d.id === selection.model);
     const section = document.createElement("section");
     section.className = "zx-assets";
     section.id = "zxAssetPanel";
     const currentCategory = ASSET_CATEGORIES.find(c => c.value === assetDraft.category) || ASSET_CATEGORIES[0];
     section.innerHTML = `
       <div class="zx-assets-head">
-        <div><div class="zx-assets-kicker">第三步 · 四个独立选款框</div><h2 class="zx-assets-title">从上到下选出一整套</h2>
-        <p class="zx-assets-sub">四个框同时显示在下面：先选上衣，再向下滑选内搭、裤子和鞋。每一框只放本类图片，不会混在一起；你和同权同事的选择实时同步并自动备份。</p></div>
+        <div><div class="zx-assets-kicker">第三步 · 素材选择</div><h2 class="zx-assets-title">选基础模特，再从上到下选衣服</h2>
+        <p class="zx-assets-sub">先选上衣，再向下滑选内搭、裤子和鞋；最下方单独保留“基础模特（穿衣前）”底图。穿衣后的G系列生成结果不在这里，而是在第四步。</p></div>
         <span class="zx-assets-count">${chosenCount === 4 ? "整套已选齐" : "已完成 " + chosenCount + " / 4"}</span>
       </div>
       <div class="zx-upload">
@@ -569,6 +573,26 @@
             </div>` : `<div class="zx-look-box-empty"><strong>这个框暂时没有合格候选图</strong>${s.key==="bottom"?"原有 B01～B09 因不是干净裤装单品、或是其他模特上身并带水印，已自动停用。请在上方选择“裤子”类别上传干净单品图，合格后继续编号 B10 起。":"请在上方上传类别选择“"+s.label+"”，再上传清晰单品图；不合格的图片会自动停用。"}</div>`}
           </section>`;
         }).join("")}
+        <section class="zx-look-box zx-base-model-box ${chosenModel?"chosen":""}" data-look-box="base_model">
+          <div class="zx-look-box-head">
+            <span class="zx-look-big-step">M</span>
+            <div class="zx-look-box-copy"><div class="zx-look-box-kicker">第三步 · 人物基础素材</div><h3>基础模特（穿衣前）</h3><p>这里是还没有换上目标服装的数字人底图，用来确定脸、发型、年龄感和体型；它属于第三步素材，不属于第四步成衣结果。${chosenModel?" 当前基础模特：<strong>"+safeText(chosenModel.label)+"</strong>":" 当前尚未选定。"}</p></div>
+            <span class="zx-slot-count">${baseModelDocs.length} 张基础底图</span>
+          </div>
+          ${baseModelDocs.length ? `<div class="zx-asset-grid zx-look-grid">
+            ${baseModelDocs.map(d => {
+              const isChosen = selection.model === d.id;
+              return `<article class="zx-asset-card ${isChosen?"look-selected":""}" data-asset-card="${safeText(d.id)}">
+                <div class="zx-asset-thumb" data-doc-id="${safeText(d.id)}"><span>正在读取完整预览…</span><span class="zx-asset-local">基础模特</span></div>
+                <div class="zx-asset-info">
+                  <div class="zx-asset-label" title="${safeText(d.label)}">${safeText(d.label || d.filename)} ${isChosen?'<span class="zx-picked-tag">基础模特</span>':""}</div>
+                  <div class="zx-asset-meta">${safeText(d.uploadedBy || "同事")} · ${safeText(formatTime(d.created_at))} · ${safeText(formatBytes(d.sizeBytes))}</div>
+                  <div class="zx-asset-actions"><button type="button" class="zx-mini-btn ${isChosen?"":"good"}" data-pick-asset="${safeText(d.id)}" data-pick-slot="model">${isChosen?"取消选择":"定为基础模特"}</button><a class="zx-mini-btn good zx-hidden" data-download="${safeText(d.id)}" download="${safeText(d.filename || "基础模特图")}">下载</a><button type="button" class="zx-mini-btn" data-retire-doc="${safeText(d.id)}">移除</button></div>
+                </div>
+              </article>`;
+            }).join("")}
+          </div>` : `<div class="zx-look-box-empty"><strong>还没有基础模特底图</strong>未穿衣的数字人底图上传后会放在这里，与上衣、内搭、裤子、鞋一起作为第三步的原始素材。</div>`}
+        </section>
       </div>`;
     const note = main.querySelector(".note");
     if (note) main.insertBefore(section, note); else main.appendChild(section);
@@ -821,7 +845,7 @@
     if (!onlineActive) return;
     const doc = activeDocuments().find(d => d.id === docId);
     if (!doc) return;
-    const slotDef = slotKey === "result" ? RESULT_SLOT : LOOK_SLOTS.find(s => s.key === slotKey);
+    const slotDef = slotKey === "result" ? RESULT_SLOT : slotKey === "model" ? MODEL_SLOT : LOOK_SLOTS.find(s => s.key === slotKey);
     if (!slotDef) return;
     const currentId = (latestState.selection || {})[slotKey] || "";
     const clearing = currentId === docId;

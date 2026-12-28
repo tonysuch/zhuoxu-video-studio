@@ -212,6 +212,10 @@
 .zx-generated-box .zx-look-big-step{background:#b38a45;color:#fff}
 .zx-generated-box.chosen{border-color:#78aa96;background:#f6fbf8}
 .zx-generated-box.chosen .zx-look-big-step{background:#1d6b55}
+.zx-base-model-box{border-color:#9bb4bd;background:#f4f8f9}
+.zx-base-model-box .zx-look-big-step{background:#4f6d78;color:#fff}
+.zx-base-model-box.chosen{border-color:#78aa96;background:#f0f8f4}
+.zx-base-model-box.chosen .zx-look-big-step{background:#1d6b55}
 .zx-generated-panel{border-color:#cfb27a;background:#fffaf0}
 .zx-generated-panel .zx-assets-count{background:#f0e2c3;color:#6b4d1d}
 .zx-generated-current{
