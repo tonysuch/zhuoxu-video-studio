@@ -30,7 +30,7 @@ create index if not exists zx_versions_project_version_idx
 create table if not exists public.zx_assets (
   id text primary key check (id ~ '^[a-z0-9-]{8,80}$'),
   project_id text not null references public.zx_projects(id) on delete restrict,
-  category text not null check (category in ('person','base_model','top','outerwear','bottom','shoes','accessory','authorization','generated')),
+  category text not null check (category in ('person','base_model','top','outerwear','bottom','shoes','accessory','bad_example','authorization','generated')),
   label text not null default '',
   filename text not null,
   mime_type text not null check (mime_type in ('image/png','image/jpeg','image/webp')),
@@ -46,7 +46,7 @@ create index if not exists zx_assets_project_idx on public.zx_assets(project_id,
 -- 兼容已经在运行的项目：为素材表加入 AI 生成候选图类别。
 alter table public.zx_assets drop constraint if exists zx_assets_category_check;
 alter table public.zx_assets add constraint zx_assets_category_check
-  check (category in ('person','base_model','top','outerwear','bottom','shoes','accessory','authorization','generated'));
+  check (category in ('person','base_model','top','outerwear','bottom','shoes','accessory','bad_example','authorization','generated'));
 
 alter table public.zx_projects enable row level security;
 alter table public.zx_versions enable row level security;
@@ -383,7 +383,7 @@ begin
   if p_document_id is null or p_document_id !~ '^[a-z0-9-]{8,80}$' then
     raise exception using errcode = '22023', message = 'ZX_BAD_DOCUMENT_ID';
   end if;
-  if p_category not in ('person','base_model','top','outerwear','bottom','shoes','accessory','authorization','generated') then
+  if p_category not in ('person','base_model','top','outerwear','bottom','shoes','accessory','bad_example','authorization','generated') then
     raise exception using errcode = '22023', message = 'ZX_BAD_CATEGORY';
   end if;
   if p_mime_type not in ('image/png','image/jpeg','image/webp') then
@@ -409,6 +409,15 @@ begin
     label := next_number::text;
     simple_ext := case p_mime_type when 'image/png' then '.png' when 'image/webp' then '.webp' else '.jpg' end;
     fname := label || simple_ext;
+  elsif p_category = 'bad_example' then
+    select coalesce(max(case when a.label ~ '^F[0-9]+$' then substring(a.label from 2)::integer else 0 end), 0) + 1
+      into next_number
+      from public.zx_assets a
+      where a.project_id = p_project_id
+        and a.category = 'bad_example';
+    label := 'F' || lpad(next_number::text, 2, '0');
+    simple_ext := case p_mime_type when 'image/png' then '.png' when 'image/webp' then '.webp' else '.jpg' end;
+    fname := label || simple_ext;
   end if;
 
   insert into public.zx_assets(id, project_id, category, label, filename, mime_type, size_bytes, data, uploaded_by)
@@ -421,6 +430,7 @@ begin
     when 'bottom' then '下装'
     when 'shoes' then '鞋'
     when 'accessory' then '配饰'
+    when 'bad_example' then '反面教材'
     when 'generated' then 'AI生成候选图'
     when 'base_model' then '基础模特（穿衣前）'
     else '授权记录'
@@ -591,7 +601,7 @@ begin
   end if;
   if exists (
     select 1 from jsonb_each_text(p_categories) as e(k, val)
-    where val not in ('person','base_model','top','outerwear','bottom','shoes','accessory','authorization','generated')
+    where val not in ('person','base_model','top','outerwear','bottom','shoes','accessory','bad_example','authorization','generated')
   ) then
     raise exception using errcode = '22023', message = 'ZX_BAD_CATEGORY';
   end if;
@@ -615,6 +625,7 @@ begin
         to_jsonb(case p_categories->>(x->>'id')
           when 'person' then '人物参考' when 'top' then '内搭' when 'outerwear' then '上衣／外套'
           when 'bottom' then '裤子' when 'shoes' then '鞋' when 'accessory' then '配饰'
+          when 'bad_example' then '反面教材'
           when 'generated' then 'AI生成候选图' when 'base_model' then '基础模特（穿衣前）'
           else '授权记录' end),
         true

@@ -491,6 +491,7 @@
     { value: "shoes", label: "鞋子", example: "例如：S22 棕色乐福鞋" },
     { value: "base_model", label: "基础模特（穿衣前人物底图）", example: "例如：基础模特正面全身" },
     { value: "accessory", label: "配饰", example: "例如：A01 酒红围巾" },
+    { value: "bad_example", label: "反面教材（错误穿搭示例）", example: "自动编号：F01、F02…" },
     { value: "person", label: "人物参考", example: "例如：P01 正面半身" },
     { value: "authorization", label: "授权记录", example: "例如：商家授权截图" }
   ];
@@ -509,6 +510,13 @@
 
   function assetCategoryLabel(value) {
     return (ASSET_CATEGORIES.find(c => c.value === value) || { label: "其他素材" }).label.split("（")[0];
+  }
+
+  function assetUploadNote(category) {
+    if (category === "bad_example") {
+      return "反面教材可一次多选 PNG／JPG／WEBP，系统自动编号 F01、F02…；仅用于避坑拆解，不参与正常选款。请只上传你有权用于内部参考的图片。";
+    }
+    return "支持 PNG／JPG／WEBP，可一次多选。手机大图会自动压缩为长边最多1800像素的上传副本，原文件请自己保留。上传、移除都会自动记录备份。";
   }
 
   function formatBytes(n) {
@@ -530,13 +538,14 @@
     }).length;
     const baseModelDocs = docs.filter(d => d.category === "base_model").slice().reverse();
     const chosenModel = baseModelDocs.find(d => d.id === selection.model);
+    const badExampleDocs = docs.filter(d => d.category === "bad_example").slice().reverse();
     const section = document.createElement("section");
     section.className = "zx-assets";
     section.id = "zxAssetPanel";
     section.innerHTML = `
       <div class="zx-assets-head">
         <div><div class="zx-assets-kicker">第三步 · 素材选择</div><h2 class="zx-assets-title">按顺序选择整身搭配</h2>
-        <p class="zx-assets-sub">从上到下依次是外套、打底、裤子、鞋子；最下方单独保留“基础模特（穿衣前）”底图。穿衣后的G系列生成结果不在这里，而是在第四步。</p></div>
+        <p class="zx-assets-sub">从上到下依次是外套、打底、裤子、鞋子；最下方单独保留“基础模特（穿衣前）”底图和“反面教材”。反面教材只作避坑拆解，不参与正常四格选款；穿衣后的G系列生成结果不在这里，而是在第四步。</p></div>
         <span class="zx-assets-count">${chosenCount === 4 ? "整套已选齐" : "已完成 " + chosenCount + " / 4"}</span>
       </div>
       <div class="zx-upload">
@@ -544,7 +553,7 @@
         <label><span>编号（系统自动生成）</span><input type="text" id="zxAssetLabel" readonly value="" placeholder="上传后自动编号，无需填写"></label>
         <button type="button" class="zx-online-btn primary" id="zxAssetPick" ${assetUploading ? "disabled" : ""}>选择图片</button>
         <input type="file" id="zxAssetFile" accept="image/png,image/jpeg,image/webp" multiple hidden>
-        <div class="zx-upload-note">支持 PNG／JPG／WEBP。手机大图会自动压缩为长边最多1800像素的上传副本，原文件请自己保留。上传、移除都会自动记录备份。</div>
+        <div class="zx-upload-note" id="zxAssetUploadNote">${safeText(assetUploadNote(assetDraft.category))}</div>
         <div class="zx-upload-status" id="zxAssetStatus"></div>
       </div>
       <div class="zx-look-stack">
@@ -592,6 +601,27 @@
             }).join("")}
           </div>` : `<div class="zx-look-box-empty"><strong>还没有基础模特底图</strong>未穿衣的数字人底图上传后会放在这里，与外套、打底、裤子、鞋子一起作为第三步的原始素材。</div>`}
         </section>
+        <section class="zx-look-box zx-bad-example-box" data-look-box="bad_example">
+          <div class="zx-look-box-head">
+            <span class="zx-look-big-step">反</span>
+            <div class="zx-look-box-copy">
+              <div class="zx-look-box-kicker">第三步 · 避坑素材</div>
+              <h3>反面教材</h3>
+              <p>集中保存错误穿搭、显胖显老、比例失衡或用力过猛等反例，供脚本拆解和避坑对比使用。此分类自动编号为 <strong>F01、F02…</strong>，不会进入正常整套选款。</p>
+            </div>
+            <span class="zx-slot-count">${badExampleDocs.length} 张反面教材</span>
+          </div>
+          ${badExampleDocs.length ? `<div class="zx-asset-grid zx-look-grid">
+            ${badExampleDocs.map(d => `<article class="zx-asset-card" data-asset-card="${safeText(d.id)}">
+              <div class="zx-asset-thumb" data-doc-id="${safeText(d.id)}"><span>正在读取完整预览…</span><span class="zx-asset-local">反面教材</span></div>
+              <div class="zx-asset-info">
+                <div class="zx-asset-label" title="${safeText(d.label)}">${safeText(d.label || d.filename)}</div>
+                <div class="zx-asset-meta">${safeText(d.uploadedBy || "同事")} · ${safeText(formatTime(d.created_at))} · ${safeText(formatBytes(d.sizeBytes))}</div>
+                <div class="zx-asset-actions"><a class="zx-mini-btn good zx-hidden" data-download="${safeText(d.id)}" download="${safeText(d.filename || "反面教材")}">下载</a><button type="button" class="zx-mini-btn" data-retire-doc="${safeText(d.id)}">移除</button></div>
+              </div>
+            </article>`).join("")}
+          </div>` : `<div class="zx-look-box-empty"><strong>还没有反面教材图片</strong>在上方“素材类别”中选择“反面教材”，再点击“选择图片”，可一次选中多张批量上传。</div>`}
+        </section>
       </div>`;
     const note = main.querySelector(".note");
     if (note) main.insertBefore(section, note); else main.appendChild(section);
@@ -601,6 +631,8 @@
     categoryEl.addEventListener("change", () => {
       assetDraft.category = categoryEl.value;
       labelEl.placeholder = "上传后自动编号，无需填写";
+      const uploadNote = document.getElementById("zxAssetUploadNote");
+      if (uploadNote) uploadNote.textContent = assetUploadNote(categoryEl.value);
     });
     document.getElementById("zxAssetPick").addEventListener("click", () => document.getElementById("zxAssetFile").click());
     document.getElementById("zxAssetFile").addEventListener("change", event => {
@@ -816,7 +848,7 @@
           latestState = data.state || latestState;
           projectTitle = data.title || projectTitle;
           const savedDoc = (data.state && data.state.documents) ? data.state.documents[data.state.documents.length - 1] : null;
-          if (savedDoc && /^\d+$/.test(String(savedDoc.label || ""))) lastAssigned = savedDoc.label;
+          if (savedDoc && (/^\d+$/.test(String(savedDoc.label || "")) || /^F\d+$/.test(String(savedDoc.label || "")))) lastAssigned = savedDoc.label;
           ok++;
           setSync("ok", "已保存 · V" + version);
           announceChange();

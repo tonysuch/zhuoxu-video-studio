@@ -217,6 +217,14 @@
 .zx-base-model-box .zx-look-big-step{background:#4f6d78;color:#fff}
 .zx-base-model-box.chosen{border-color:#78aa96;background:#f0f8f4}
 .zx-base-model-box.chosen .zx-look-big-step{background:#1d6b55}
+.zx-bad-example-box{border-color:#d0a18d;background:#fff7f1}
+.zx-bad-example-box .zx-look-big-step{background:#9b5d49;color:#fff}
+.zx-bad-example-box .zx-look-box-kicker{color:#9b5d49}
+.zx-bad-example-box .zx-look-box-copy h3{color:#6f392a}
+.zx-bad-example-box .zx-asset-card{border-color:#e0b9a8}
+.zx-bad-example-box .zx-asset-local{background:#9b5d49}
+.zx-bad-example-box .zx-asset-actions{margin-top:9px}
+.zx-bad-example-box .zx-asset-actions .zx-mini-btn:first-child{margin-left:auto}
 .zx-generated-panel{border-color:#cfb27a;background:#fffaf0}
 .zx-generated-panel .zx-assets-count{background:#f0e2c3;color:#6b4d1d}
 .zx-generated-current{
