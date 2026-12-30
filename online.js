@@ -32,6 +32,8 @@
   let commentSending = false;
   let assetUploading = false;
   let assetDraft = { category: "outerwear", label: "" };
+  let generatedUploading = false;
+  let generatedUploadingPlan = "";
   let assetSlot = "outer";
   let assetUrls = new Map();
   let assetLoadQueue = [];
@@ -289,6 +291,8 @@
     const msg = String(error && error.message || error || "");
     if (msg.includes("ZX_INVALID_KEY")) return "邀请链接无效或已经过期。";
     if (msg.includes("ZX_PROJECT_EXISTS")) return "这个项目编号已被使用，请重新新建。";
+    if (msg.includes("ZX_BASE_MODEL_REQUIRED")) return "方案B必须先到第三步选定你自己的基础模特，才能上传反面穿衣效果图。";
+    if (msg.includes("ZX_PLAN_B_MODEL_MISMATCH")) return "这张方案B图片绑定的不是你当前选定的基础模特，请切回对应基础模特后再选用。";
     if (msg.includes("Failed to fetch") || msg.includes("NetworkError")) return "网络连接失败，请稍后重试。";
     return "操作没有成功：" + msg.slice(0, 180);
   }
@@ -509,6 +513,22 @@
   ];
   const RESULT_SLOT = { key: "result", label: "成片用图", category: "generated" };
   const MODEL_SLOT = { key: "model", label: "基础模特", category: "base_model" };
+  const GENERATED_PLANS = {
+    A: {
+      key: "A",
+      category: "generated",
+      name: "方案A",
+      title: "AI穿衣整体效果候选图",
+      badge: "方案A · AI效果"
+    },
+    B: {
+      key: "B",
+      category: "back_wear",
+      name: "方案B",
+      title: "反面穿衣效果图",
+      badge: "方案B · 反面效果"
+    }
+  };
   const ASSET_BOX_BY_CATEGORY = {
     outerwear: "outer",
     top: "inner",
@@ -704,49 +724,188 @@
     const main = document.getElementById("main");
     if (!main) return;
     main.querySelectorAll("#zxGeneratedPanel").forEach(el => el.remove());
-    // 第四步是主线中的“验收 AI 照片”，不再重复显示旧的生成策略选项卡。
+    // 第四步保留两套独立候选：方案A是整体效果，方案B是绑定自有基础模特的反面效果图。
     const stepTitle = main.querySelector("h1");
-    if (stepTitle) stepTitle.textContent = "选择实际生成的AI穿衣照片";
+    if (stepTitle) stepTitle.textContent = "选择方案A或方案B的成片候选图";
     const stepHint = main.querySelector(".hint");
-    if (stepHint) stepHint.textContent = "第三步选好人物和整套服装后，实际生成的照片全部汇总到这里。你和同事一起看完整大图，比较后选定一张作为后续视频使用的AI照片。";
+    if (stepHint) stepHint.textContent = "方案A保存AI穿衣整体效果候选图；方案B保存反面穿衣效果图。两套方案都可以上传、看完整大图、提意见，最后共同选定一张作为成片用图。";
     const oldOptions = main.querySelector(":scope > .options");
     if (oldOptions) oldOptions.remove();
     const stepNote = main.querySelector(":scope > .note");
-    if (stepNote) stepNote.textContent = "生成失败的图片也保留在这里作对比，不删除；只有标记为“成片用图”的那一张进入后续关键镜头和成片。";
-    const docs = activeDocuments().filter(d => d.category === "generated").slice().reverse();
+    if (stepNote) stepNote.textContent = "方案A和方案B共用唯一的“成片用图”，改选任何一张都会保留旧版本备份；方案B只能绑定你在第三步选定的基础模特，绝不会采用“人物参考”里的其他人。";
+    const allDocs = activeDocuments();
+    const planDocs = {
+      A: allDocs.filter(d => d.category === GENERATED_PLANS.A.category).slice().reverse(),
+      B: allDocs.filter(d => d.category === GENERATED_PLANS.B.category).slice().reverse()
+    };
     const selection = latestState.selection || {};
-    const chosenResult = docs.find(d => d.id === selection.result);
+    const selectedModel = allDocs.find(d => d.id === selection.model && d.category === "base_model") || null;
+    const chosenResult = [...planDocs.A, ...planDocs.B].find(d => d.id === selection.result) || null;
+    const chosenPlanKey = chosenResult ? (chosenResult.category === GENERATED_PLANS.B.category ? "B" : "A") : "";
+    const busy = generatedUploading || assetUploading;
+
+    function planHtml(key) {
+      const plan = GENERATED_PLANS[key];
+      const docs = planDocs[key];
+      const isB = key === "B";
+      const chosen = chosenResult && chosenPlanKey === key ? chosenResult : null;
+      const currentBanner = chosen ? `<div class="zx-generated-current">
+          <span class="zx-look-big-step">${key}</span>
+          <div><strong>当前成片用图：${safeText(plan.name)} · ${safeText(chosen.label || chosen.filename)}</strong><small>${isB && chosen.boundModelLabel ? "绑定基础模特：" + safeText(chosen.boundModelLabel) + " · " : ""}由 ${safeText(chosen.uploadedBy || "同事")} 上传 · ${safeText(formatTime(chosen.created_at))} · 每次改选都会保留历史备份</small></div>
+        </div>` : "";
+      const binding = isB ? (selectedModel
+        ? `<div class="zx-plan-binding"><span class="zx-plan-binding-mark">M</span><div><strong>当前绑定基础模特：${safeText(selectedModel.label || selectedModel.filename)}</strong><small>方案B每张新上传图片都会在后台绑定这位基础模特；第三步“人物参考”中的其他人物不会被采用。</small></div></div>`
+        : `<div class="zx-plan-binding missing"><span class="zx-plan-binding-mark">!</span><div><strong>还没有选定你自己的基础模特</strong><small>请先回到第三步展开“基础模特（穿衣前）”，选定你自己的数字人底图，再回来上传方案B。此限制不适用于其他人像参考。</small></div></div>`) : "";
+      const uploadHint = isB
+        ? (selectedModel ? `仅上传以当前基础模特「${safeText(selectedModel.label || selectedModel.filename)}」生成的反面穿衣效果图。系统会自动编号为 B01、B02…` : "需要先在第三步选定你自己的基础模特，方案B上传才会启用。")
+        : "上传实际生成的AI穿衣整体效果候选图，可一次多选；每张图会保留上传人和版本记录。";
+      const emptyText = isB
+        ? `<div class="zx-look-box-empty"><strong>方案B还没有反面穿衣效果图</strong>${selectedModel ? "点击上方“上传方案B”，只添加以当前基础模特生成的反面效果图；上传后会自动编号并绑定这位模特。" : "先在第三步选定你自己的基础模特，才能在这里上传反面穿衣效果图。"}</div>`
+        : `<div class="zx-look-box-empty"><strong>方案A还没有AI穿衣整体效果候选图</strong>点击上方“上传方案A”，把实际生成的整体试穿图传进来；若你上传过其他生成候选，它们也会显示在这里。</div>`;
+      const cards = docs.map(d => {
+        const isChosen = chosenResult && chosenResult.id === d.id;
+        const boundCurrent = !isB || Boolean(d.boundModelId && selectedModel && d.boundModelId === selectedModel.id);
+        const bindingMeta = isB
+          ? `<div class="zx-plan-doc-binding ${boundCurrent ? "" : "mismatch"}">绑定基础模特：${safeText(d.boundModelLabel || "未记录")}${boundCurrent ? "" : selectedModel ? " · 不是当前选定的基础模特" : " · 当前尚未选定基础模特"}</div>`
+          : "";
+        return `<article class="zx-asset-card ${isChosen ? "look-selected" : ""}" data-asset-card="${safeText(d.id)}">
+          <div class="zx-asset-thumb" data-doc-id="${safeText(d.id)}"><span>正在读取完整预览…</span><span class="zx-asset-local">${safeText(plan.badge)}</span></div>
+          <div class="zx-asset-info">
+            <div class="zx-asset-label" title="${safeText(d.label || d.filename)}">${safeText(d.label || d.filename)} ${isChosen ? '<span class="zx-picked-tag">成片用图</span>' : ""}</div>
+            ${bindingMeta}
+            <div class="zx-asset-meta">${safeText(d.uploadedBy || "同事")} · ${safeText(formatTime(d.created_at))} · ${safeText(formatBytes(d.sizeBytes))}</div>
+            <div class="zx-asset-actions"><button type="button" class="zx-mini-btn ${isChosen ? "" : "good"}" data-pick-asset="${safeText(d.id)}" data-pick-slot="result" ${(!isChosen && !boundCurrent) ? "disabled" : ""}>${isChosen ? "取消成片用图" : boundCurrent ? "选为成片用图" : "模特不匹配"}</button><a class="zx-mini-btn good zx-hidden" data-download="${safeText(d.id)}" download="${safeText(d.filename || plan.name + "候选图")}">下载</a><button type="button" class="zx-mini-btn" data-retire-doc="${safeText(d.id)}">移除</button></div>
+          </div>
+        </article>`;
+      }).join("");
+      return `<section class="zx-plan-card zx-plan-${key.toLowerCase()} ${chosen ? "chosen" : ""}" data-generated-plan="${key}">
+        <div class="zx-plan-head">
+          <span class="zx-plan-letter">${key}</span>
+          <div class="zx-plan-copy"><div class="zx-assets-kicker">第四步 · ${safeText(plan.name)}</div><h3>${safeText(plan.name)}｜${safeText(plan.title)}</h3><p>${isB ? "反面穿衣效果图只接受你自己的基础模特，必须先在第三步选定基础模特；上传时后台会自动记录绑定对象。" : "这里保存AI实际生成的整体试衣候选图，不和第三步的服装原始素材混在一起。"}</p></div>
+          <span class="zx-assets-count">${docs.length} 张候选</span>
+        </div>
+        ${currentBanner}
+        ${binding}
+        <div class="zx-plan-upload">
+          <div class="zx-plan-upload-copy"><strong>上传${safeText(plan.name)}候选图</strong><small>${uploadHint}</small></div>
+          <button type="button" class="zx-online-btn primary" id="zxPlan${key}Pick" ${(busy || (isB && !selectedModel)) ? "disabled" : ""}>${generatedUploading && generatedUploadingPlan === key ? "正在上传…" : "选择图片上传"}</button>
+          <input type="file" id="zxPlan${key}File" accept="image/png,image/jpeg,image/webp" multiple hidden>
+          <div class="zx-plan-status" id="zxPlan${key}Status"></div>
+        </div>
+        ${docs.length ? `<div class="zx-asset-grid zx-generated-grid">${cards}</div>` : emptyText}
+      </section>`;
+    }
+
     const section = document.createElement("section");
     section.className = "zx-assets zx-generated-panel";
     section.id = "zxGeneratedPanel";
     section.innerHTML = `
       <div class="zx-assets-head">
-        <div><div class="zx-assets-kicker">第四步 · AI生成照片及素材</div><h2 class="zx-assets-title">AI穿衣整体效果候选</h2>
-        <p class="zx-assets-sub">这里只放AI实际生成的人物穿衣图，不再和第三步的服装原始素材混在一起。每张图按 G01、G02… 编号，双方都能看完整大图、提意见；通过后标记为“成片用图”。</p></div>
-        <span class="zx-assets-count">${chosenResult ? "已选定成片用图" : "等待共同挑选"} · ${docs.length} 张</span>
+        <div><div class="zx-assets-kicker">第四步 · 两套方案共同验收</div><h2 class="zx-assets-title">方案A / 方案B成片候选</h2>
+        <p class="zx-assets-sub">两套方案分开保存、分别上传，双方都能看完整大图、提意见。最终只需要从A或B里选定一张“成片用图”；改选不会覆盖旧版本。</p></div>
+        <span class="zx-assets-count">${chosenResult ? "已选定：" + safeText(GENERATED_PLANS[chosenPlanKey].name) : "等待共同挑选"} · 共 ${planDocs.A.length + planDocs.B.length} 张</span>
       </div>
-      ${chosenResult ? `<div class="zx-generated-current"><span class="zx-look-big-step">G</span><div><strong>当前成片用图：${safeText(chosenResult.label)}</strong><small>由 ${safeText(chosenResult.uploadedBy || "同事")} 上传 · ${safeText(formatTime(chosenResult.created_at))} · 每次改选都会保留历史备份</small></div></div>` : ""}
-      ${docs.length ? `<div class="zx-asset-grid zx-generated-grid">
-        ${docs.map(d => {
-          const isChosen = selection.result === d.id;
-          return `<article class="zx-asset-card ${isChosen?"look-selected":""}" data-asset-card="${safeText(d.id)}">
-            <div class="zx-asset-thumb" data-doc-id="${safeText(d.id)}"><span>正在读取完整预览…</span><span class="zx-asset-local">AI生成候选</span></div>
-            <div class="zx-asset-info">
-              <div class="zx-asset-label" title="${safeText(d.label)}">${safeText(d.label || d.filename)} ${isChosen?'<span class="zx-picked-tag">成片用图</span>':""}</div>
-              <div class="zx-asset-meta">${safeText(d.uploadedBy || "同事")} · ${safeText(formatTime(d.created_at))} · ${safeText(formatBytes(d.sizeBytes))}</div>
-              <div class="zx-asset-actions"><button type="button" class="zx-mini-btn ${isChosen?"":"good"}" data-pick-asset="${safeText(d.id)}" data-pick-slot="result">${isChosen?"取消标记":"选为成片用图"}</button><a class="zx-mini-btn good zx-hidden" data-download="${safeText(d.id)}" download="${safeText(d.filename || "生成候选图")}">下载</a><button type="button" class="zx-mini-btn" data-retire-doc="${safeText(d.id)}">移除</button></div>
-            </div>
-          </article>`;
-        }).join("")}
-      </div>` : `<div class="zx-look-box-empty"><strong>第四步还没有AI生成候选图</strong>实际生成的人物试穿图上传后只会出现在这里，不会混进外套、打底、裤子、鞋子的原始素材框。</div>`}
-      <div class="note" style="margin-top:14px">点击任意生成图可看完整大图；G01等失败候选也保留在这里方便对比，但只有标记“成片用图”的一张进入后续视频。</div>`;
+      <div class="zx-plan-stack">${planHtml("A")}${planHtml("B")}</div>
+      <div class="note" style="margin-top:14px">点击任意候选图可看完整大图。方案A是AI穿衣整体效果，方案B是绑定你自己的基础模特的反面穿衣效果图；只有标记为“成片用图”的那一张进入后续视频。</div>`;
     const note = main.querySelector(":scope > .note");
     if (note) main.insertBefore(section, note); else main.appendChild(section);
     const navStatus = main.querySelector(".nav-status");
-    if (navStatus) navStatus.textContent = chosenResult ? "已选定成片用图：" + chosenResult.label.split("｜")[0] : "请先从生成候选图中选定一张";
+    if (navStatus) navStatus.textContent = chosenResult ? "已选定成片用图：" + GENERATED_PLANS[chosenPlanKey].name + " · " + chosenResult.label.split("｜")[0] : "请先从方案A或方案B中选定一张";
     section.querySelectorAll("[data-pick-asset]").forEach(btn => btn.addEventListener("click", () => selectLookAsset(btn.dataset.pickAsset, btn.dataset.pickSlot)));
     section.querySelectorAll("[data-retire-doc]").forEach(btn => btn.addEventListener("click", () => retireDocument(btn.dataset.retireDoc)));
+    ["A", "B"].forEach(key => {
+      const pick = section.querySelector(`#zxPlan${key}Pick`);
+      const file = section.querySelector(`#zxPlan${key}File`);
+      if (!pick || !file) return;
+      pick.addEventListener("click", () => {
+        if (generatedUploading || assetUploading) return;
+        if (key === "B") {
+          const latestDocs = activeDocuments();
+          const model = latestDocs.find(d => d.id === ((latestState.selection || {}).model || "") && d.category === "base_model");
+          if (!model) {
+            toastOnline("请先到第三步选定你自己的基础模特，再上传方案B。");
+            return;
+          }
+          const confirmed = confirm("上传方案B前请确认：\n\n接下来上传的每一张反面穿衣效果图，都必须是基于你自己的基础模特「" + (model.label || model.filename) + "」生成的，不能使用第三步“人物参考”里的其他人物形象。\n\n确认后继续选择图片。");
+          if (!confirmed) return;
+        }
+        file.click();
+      });
+      file.addEventListener("change", event => {
+        const files = Array.from(event.target.files || []);
+        event.target.value = "";
+        if (files.length) uploadGeneratedFiles(files, key);
+      });
+    });
     hydrateAssetThumbnails(section);
+  }
+
+  function generatedPlanStatus(planKey, text) {
+    const el = document.getElementById("zxPlan" + planKey + "Status");
+    if (!el) return;
+    el.textContent = text;
+    el.classList.add("show");
+  }
+
+  async function uploadGeneratedFiles(files, planKey) {
+    if (generatedUploading || assetUploading || !onlineActive) return;
+    const plan = GENERATED_PLANS[planKey];
+    if (!plan) return;
+    if (planKey === "B") {
+      const model = activeDocuments().find(d => d.id === ((latestState.selection || {}).model || "") && d.category === "base_model");
+      if (!model) {
+        toastOnline("请先到第三步选定你自己的基础模特，再上传方案B。");
+        return;
+      }
+    }
+    generatedUploading = true;
+    generatedUploadingPlan = planKey;
+    renderGeneratedPanel();
+    let ok = 0, failed = 0, lastAssigned = "";
+    try {
+      for (let i = 0; i < files.length; i++) {
+        generatedPlanStatus(planKey, `正在处理并上传 ${i + 1} / ${files.length}：${files[i].name}`);
+        try {
+          const prepared = await prepareAssetImage(files[i]);
+          const baseName = files[i].name.replace(/\.[^.]+$/, "") || plan.name + "候选图";
+          setSync("saving", "正在上传" + plan.name + "候选图");
+          const data = await rpc("zx_upload_document", {
+            p_project_id: roomId, p_edit_key: editKey, p_actor: actor,
+            p_document_id: uid("d-"), p_category: plan.category,
+            p_label: baseName, p_filename: prepared.filename,
+            p_mime_type: prepared.mimeType, p_data_base64: arrayBufferToBase64(prepared.bytes)
+          });
+          version = Number(data.version) || version;
+          latestState = data.state || latestState;
+          projectTitle = data.title || projectTitle;
+          const savedDoc = (data.state && data.state.documents) ? data.state.documents[data.state.documents.length - 1] : null;
+          if (savedDoc && /^B\d+$/.test(String(savedDoc.label || ""))) lastAssigned = savedDoc.label;
+          ok++;
+          setSync("ok", "已保存 · V" + version);
+          announceChange();
+          renderOnlineBar();
+        } catch (error) {
+          failed++;
+          console.error(plan.name + "候选图上传失败", error);
+          if (String(error && error.message || error).includes("ZX_BASE_MODEL_REQUIRED")) {
+            toastOnline(friendlyError(error));
+            break;
+          }
+        }
+      }
+    } finally {
+      generatedUploading = false;
+      generatedUploadingPlan = "";
+      renderGeneratedPanel();
+      if (drawerKind === "history") loadVersionsAndRender(false);
+      if (ok) {
+        generatedPlanStatus(planKey, `已上传 ${ok} 张${lastAssigned ? "，最新自动编号：" + lastAssigned : ""}，双方页面会自动同步。`);
+        toastOnline(`已上传 ${ok} 张${plan.name}候选图${lastAssigned ? "，最新编号：" + lastAssigned : ""}，双方页面自动同步`);
+      }
+      if (failed) {
+        generatedPlanStatus(planKey, `有 ${failed} 张没有上传成功，请检查格式、大小、网络或基础模特绑定后重试。`);
+      }
+    }
   }
 
   function assetStatus(text) {

@@ -30,7 +30,7 @@ create index if not exists zx_versions_project_version_idx
 create table if not exists public.zx_assets (
   id text primary key check (id ~ '^[a-z0-9-]{8,80}$'),
   project_id text not null references public.zx_projects(id) on delete restrict,
-  category text not null check (category in ('person','base_model','top','outerwear','bottom','shoes','accessory','bad_example','authorization','generated')),
+  category text not null check (category in ('person','base_model','top','outerwear','bottom','shoes','accessory','bad_example','authorization','generated','back_wear')),
   label text not null default '',
   filename text not null,
   mime_type text not null check (mime_type in ('image/png','image/jpeg','image/webp')),
@@ -46,7 +46,7 @@ create index if not exists zx_assets_project_idx on public.zx_assets(project_id,
 -- 兼容已经在运行的项目：为素材表加入 AI 生成候选图类别。
 alter table public.zx_assets drop constraint if exists zx_assets_category_check;
 alter table public.zx_assets add constraint zx_assets_category_check
-  check (category in ('person','base_model','top','outerwear','bottom','shoes','accessory','bad_example','authorization','generated'));
+  check (category in ('person','base_model','top','outerwear','bottom','shoes','accessory','bad_example','authorization','generated','back_wear'));
 
 alter table public.zx_projects enable row level security;
 alter table public.zx_versions enable row level security;
@@ -256,10 +256,14 @@ begin
       from jsonb_array_elements(coalesce(s->'documents','[]'::jsonb)) as t(x)
       where x->>'id' = comment_id
         and not coalesce((x->>'retired')::boolean, false)
-        and x->>'category' = new_value
+        and (x->>'category' = new_value or (field_name = 'result' and x->>'category' = 'back_wear'))
       limit 1;
       if c is null then
         raise exception using errcode = '22023', message = 'ZX_BAD_LOOK_ASSET';
+      end if;
+      if c->>'category' = 'back_wear'
+         and coalesce(c->>'boundModelId', '') <> coalesce(s->'selection'->>'model', '') then
+        raise exception using errcode = '22023', message = 'ZX_PLAN_B_MODEL_MISMATCH';
       end if;
     end if;
     s := jsonb_set(s, '{selection}', coalesce(s->'selection','{}'::jsonb), true);
@@ -375,6 +379,8 @@ declare
   category_name text;
   next_number integer;
   simple_ext text;
+  bound_model_id text;
+  bound_model_label text;
 begin
   select * into p from public.zx_projects where id = p_project_id for update;
   if not found or p.edit_key_hash <> md5(coalesce(p_edit_key, '')) then
@@ -383,7 +389,7 @@ begin
   if p_document_id is null or p_document_id !~ '^[a-z0-9-]{8,80}$' then
     raise exception using errcode = '22023', message = 'ZX_BAD_DOCUMENT_ID';
   end if;
-  if p_category not in ('person','base_model','top','outerwear','bottom','shoes','accessory','bad_example','authorization','generated') then
+  if p_category not in ('person','base_model','top','outerwear','bottom','shoes','accessory','bad_example','authorization','generated','back_wear') then
     raise exception using errcode = '22023', message = 'ZX_BAD_CATEGORY';
   end if;
   if p_mime_type not in ('image/png','image/jpeg','image/webp') then
@@ -418,6 +424,26 @@ begin
     label := 'F' || lpad(next_number::text, 2, '0');
     simple_ext := case p_mime_type when 'image/png' then '.png' when 'image/webp' then '.webp' else '.jpg' end;
     fname := label || simple_ext;
+  elsif p_category = 'back_wear' then
+    -- 方案B必须绑定第三步当前选定的自有基础模特，不能改用“人物参考”里的其他人像。
+    select x->>'id', coalesce(nullif(x->>'label', ''), x->>'filename')
+      into bound_model_id, bound_model_label
+      from jsonb_array_elements(coalesce(p.state->'documents','[]'::jsonb)) as t(x)
+      where x->>'id' = coalesce(p.state->'selection'->>'model', '')
+        and x->>'category' = 'base_model'
+        and not coalesce((x->>'retired')::boolean, false)
+      limit 1;
+    if bound_model_id is null or bound_model_id = '' then
+      raise exception using errcode = '22023', message = 'ZX_BASE_MODEL_REQUIRED';
+    end if;
+    select coalesce(max(case when a.label ~ '^B[0-9]+$' then substring(a.label from 2)::integer else 0 end), 0) + 1
+      into next_number
+      from public.zx_assets a
+      where a.project_id = p_project_id
+        and a.category = 'back_wear';
+    label := 'B' || lpad(next_number::text, 2, '0');
+    simple_ext := case p_mime_type when 'image/png' then '.png' when 'image/webp' then '.webp' else '.jpg' end;
+    fname := label || simple_ext;
   end if;
 
   insert into public.zx_assets(id, project_id, category, label, filename, mime_type, size_bytes, data, uploaded_by)
@@ -432,6 +458,7 @@ begin
     when 'accessory' then '配饰'
     when 'bad_example' then '反面教材'
     when 'generated' then 'AI生成候选图'
+    when 'back_wear' then '反面穿衣效果图（方案B）'
     when 'base_model' then '基础模特（穿衣前）'
     else '授权记录'
   end;
@@ -447,7 +474,11 @@ begin
     'uploadedBy', actor,
     'created_at', now(),
     'retired', false
-  );
+  ) || case
+    when p_category = 'generated' then jsonb_build_object('plan', 'A')
+    when p_category = 'back_wear' then jsonb_build_object('plan', 'B', 'boundModelId', bound_model_id, 'boundModelLabel', bound_model_label)
+    else '{}'::jsonb
+  end;
 
   s := p.state;
   if not (s ? 'documents') then s := jsonb_set(s, '{documents}', '[]'::jsonb, true); end if;
