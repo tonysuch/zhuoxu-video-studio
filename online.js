@@ -749,6 +749,8 @@
       const docs = planDocs[key];
       const isB = key === "B";
       const chosen = chosenResult && chosenPlanKey === key ? chosenResult : null;
+      const boxKey = "plan_" + key;
+      const isOpen = openAssetBoxes.has(boxKey);
       const currentBanner = chosen ? `<div class="zx-generated-current">
           <span class="zx-look-big-step">${key}</span>
           <div><strong>当前成片用图：${safeText(plan.name)} · ${safeText(chosen.label || chosen.filename)}</strong><small>${isB && chosen.boundModelLabel ? "绑定基础模特：" + safeText(chosen.boundModelLabel) + " · " : ""}由 ${safeText(chosen.uploadedBy || "同事")} 上传 · ${safeText(formatTime(chosen.created_at))} · 每次改选都会保留历史备份</small></div>
@@ -778,21 +780,23 @@
           </div>
         </article>`;
       }).join("");
-      return `<section class="zx-plan-card zx-plan-${key.toLowerCase()} ${chosen ? "chosen" : ""}" data-generated-plan="${key}">
-        <div class="zx-plan-head">
+      return `<section class="zx-plan-card zx-plan-${key.toLowerCase()} ${chosen ? "chosen" : ""} ${isOpen ? "is-open" : "is-collapsed"}" data-generated-plan="${key}" data-look-box="${boxKey}">
+        <div class="zx-plan-head zx-collapse-toggle" role="button" tabindex="0" data-toggle-box="${boxKey}" aria-expanded="${isOpen}">
           <span class="zx-plan-letter">${key}</span>
           <div class="zx-plan-copy"><div class="zx-assets-kicker">第四步 · ${safeText(plan.name)}</div><h3>${safeText(plan.name)}｜${safeText(plan.title)}</h3><p>${isB ? "反面穿衣效果图只接受你自己的基础模特，必须先在第三步选定基础模特；上传时后台会自动记录绑定对象。" : "这里保存AI实际生成的整体试衣候选图，不和第三步的服装原始素材混在一起。"}</p></div>
-          <span class="zx-assets-count">${docs.length} 张候选</span>
+          <span class="zx-box-meta"><span class="zx-assets-count">${docs.length} 张候选</span><span class="zx-collapse-indicator">${isOpen ? "收起" : "展开"}</span></span>
         </div>
-        ${currentBanner}
-        ${binding}
-        <div class="zx-plan-upload">
-          <div class="zx-plan-upload-copy"><strong>上传${safeText(plan.name)}候选图</strong><small>${uploadHint}</small></div>
-          <button type="button" class="zx-online-btn primary" id="zxPlan${key}Pick" ${(busy || (isB && !selectedModel)) ? "disabled" : ""}>${generatedUploading && generatedUploadingPlan === key ? "正在上传…" : "选择图片上传"}</button>
-          <input type="file" id="zxPlan${key}File" accept="image/png,image/jpeg,image/webp" multiple hidden>
-          <div class="zx-plan-status" id="zxPlan${key}Status"></div>
+        <div class="zx-plan-body">
+          ${currentBanner}
+          ${binding}
+          <div class="zx-plan-upload">
+            <div class="zx-plan-upload-copy"><strong>上传${safeText(plan.name)}候选图</strong><small>${uploadHint}</small></div>
+            <button type="button" class="zx-online-btn primary" id="zxPlan${key}Pick" ${(busy || (isB && !selectedModel)) ? "disabled" : ""}>${generatedUploading && generatedUploadingPlan === key ? "正在上传…" : "选择图片上传"}</button>
+            <input type="file" id="zxPlan${key}File" accept="image/png,image/jpeg,image/webp" multiple hidden>
+            <div class="zx-plan-status" id="zxPlan${key}Status"></div>
+          </div>
+          ${docs.length ? `<div class="zx-asset-grid zx-generated-grid">${cards}</div>` : emptyText}
         </div>
-        ${docs.length ? `<div class="zx-asset-grid zx-generated-grid">${cards}</div>` : emptyText}
       </section>`;
     }
 
@@ -837,6 +841,15 @@
         if (files.length) uploadGeneratedFiles(files, key);
       });
     });
+    section.querySelectorAll(".zx-plan-card [data-toggle-box]").forEach(btn => {
+      btn.addEventListener("click", () => toggleAssetBox(btn.dataset.toggleBox, btn.closest(".zx-plan-card")));
+      btn.addEventListener("keydown", event => {
+        if (event.key === "Enter" || event.key === " ") {
+          event.preventDefault();
+          toggleAssetBox(btn.dataset.toggleBox, btn.closest(".zx-plan-card"));
+        }
+      });
+    });
     hydrateAssetThumbnails(section);
   }
 
@@ -860,6 +873,7 @@
     }
     generatedUploading = true;
     generatedUploadingPlan = planKey;
+    setAssetBoxOpen("plan_" + planKey, true, document);
     renderGeneratedPanel();
     let ok = 0, failed = 0, lastAssigned = "";
     try {

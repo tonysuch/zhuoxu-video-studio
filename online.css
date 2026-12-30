@@ -244,6 +244,9 @@
 .zx-plan-a{border-color:#d8bf86;background:#fffdf7}
 .zx-plan-b{border-color:#9bc6b6;background:#f4faf7}
 .zx-plan-head{display:flex;align-items:flex-start;gap:12px}
+.zx-plan-head.zx-collapse-toggle{cursor:pointer;border-radius:12px;outline:none;transition:background .18s,box-shadow .18s}
+.zx-plan-head.zx-collapse-toggle:hover{background:rgba(29,107,85,.045)}
+.zx-plan-head.zx-collapse-toggle:focus-visible{box-shadow:0 0 0 3px rgba(179,138,69,.3)}
 .zx-plan-letter{
   width:48px;height:48px;border-radius:15px;display:grid;place-items:center;flex:none;color:#fffaf0;
   font-family:Georgia,"Times New Roman",serif;font-size:29px;font-weight:700;line-height:1;box-shadow:0 6px 14px rgba(23,58,50,.16)
@@ -253,7 +256,11 @@
 .zx-plan-copy{flex:1;min-width:0}
 .zx-plan-copy h3{font-family:"STSong","SimSun",serif;font-size:22px;line-height:1.28;margin:1px 0 3px;color:var(--ink)}
 .zx-plan-copy p{font-size:12px;line-height:1.6;color:var(--muted);margin:0}
-.zx-plan-head>.zx-assets-count{flex:none;margin-top:1px}
+.zx-plan-head>.zx-box-meta{margin-top:1px}
+.zx-plan-card.is-open .zx-collapse-indicator:after{transform:rotate(180deg) translateY(1px)}
+.zx-plan-card.is-collapsed .zx-plan-head{margin-bottom:0}
+.zx-plan-card.is-collapsed .zx-plan-copy p{display:none}
+.zx-plan-card.is-collapsed .zx-plan-body{display:none}
 .zx-plan-card .zx-generated-current{margin-top:12px}
 .zx-plan-binding{
   display:flex;align-items:center;gap:10px;margin-top:12px;padding:11px 12px;border:1px solid #a8cdbf;border-radius:13px;
@@ -348,7 +355,7 @@
   .zx-preview-stage{max-height:68vh;padding:7px}
   .zx-preview-stage img{max-height:calc(68vh - 14px)}
   .zx-plan-head{flex-wrap:wrap}
-  .zx-plan-head>.zx-assets-count{margin-left:60px}
+  .zx-plan-head>.zx-box-meta{margin-left:60px}
   .zx-plan-upload{align-items:stretch;flex-direction:column}
   .zx-plan-upload .zx-online-btn{width:100%}
 }
