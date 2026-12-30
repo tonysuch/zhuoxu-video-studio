@@ -236,6 +236,19 @@
 .zx-generated-current small{display:block;font-size:11px;color:#5a776c;margin-top:2px}
 .zx-generated-grid{margin-top:14px}
 .zx-look-box-head{display:flex;align-items:center;gap:12px;margin-bottom:2px}
+.zx-look-box-head.zx-collapse-toggle{cursor:pointer;border-radius:12px;outline:none;transition:background .18s,box-shadow .18s}
+.zx-look-box-head.zx-collapse-toggle:hover{background:rgba(29,107,85,.045)}
+.zx-look-box-head.zx-collapse-toggle:focus-visible{box-shadow:0 0 0 3px rgba(179,138,69,.3)}
+.zx-box-meta{display:flex;align-items:center;gap:7px;flex:none}
+.zx-collapse-indicator{
+  display:inline-flex;align-items:center;gap:4px;border:1px solid #cfc4ab;border-radius:999px;padding:4px 8px;
+  color:#5f6b62;background:#fffdf7;font-size:10px;font-weight:800;white-space:nowrap
+}
+.zx-collapse-indicator:after{content:"⌄";font-size:13px;line-height:1;transform:translateY(-1px);transition:transform .18s}
+.zx-look-box.is-open .zx-collapse-indicator:after{transform:rotate(180deg) translateY(1px)}
+.zx-look-box.is-collapsed .zx-look-box-head{margin-bottom:0}
+.zx-look-box.is-collapsed .zx-look-box-copy p{display:none}
+.zx-look-box.is-collapsed .zx-look-box-body{display:none}
 .zx-look-big-step{
   width:42px;height:42px;border-radius:14px;display:grid;place-items:center;flex:none;background:var(--ink);color:#fffaf0;
   font-family:"STSong","SimSun",serif;font-size:23px;font-weight:700;box-shadow:0 6px 14px rgba(23,58,50,.16)
@@ -281,7 +294,7 @@
   .zx-slot-nav .zx-online-btn{flex:1}
   .zx-look-box{padding:13px 11px}
   .zx-look-box-head{align-items:flex-start;flex-wrap:wrap}
-  .zx-look-box-head>.zx-slot-count{margin-left:54px}
+  .zx-look-box-head>.zx-box-meta{margin-left:54px}
   .zx-modal.zx-preview-modal{padding:14px}
   .zx-preview-stage{max-height:68vh;padding:7px}
   .zx-preview-stage img{max-height:calc(68vh - 14px)}

@@ -36,6 +36,12 @@
   let assetUrls = new Map();
   let assetLoadQueue = [];
   let assetLoadsRunning = 0;
+  const ASSET_BOX_OPEN_KEY = "zx_asset_boxes_open_v1";
+  let openAssetBoxes = new Set();
+  try {
+    const savedBoxes = JSON.parse(localStorage.getItem(ASSET_BOX_OPEN_KEY) || "[]");
+    if (Array.isArray(savedBoxes)) openAssetBoxes = new Set(savedBoxes);
+  } catch (_) {}
 
   const ui = {};
 
@@ -503,6 +509,14 @@
   ];
   const RESULT_SLOT = { key: "result", label: "成片用图", category: "generated" };
   const MODEL_SLOT = { key: "model", label: "基础模特", category: "base_model" };
+  const ASSET_BOX_BY_CATEGORY = {
+    outerwear: "outer",
+    top: "inner",
+    bottom: "bottom",
+    shoes: "shoes",
+    base_model: "base_model",
+    bad_example: "bad_example"
+  };
 
   function activeDocuments() {
     return (latestState.documents || []).filter(d => !d.retired);
@@ -517,6 +531,36 @@
       return "反面教材可一次多选 PNG／JPG／WEBP，系统自动编号 F01、F02…；仅用于避坑拆解，不参与正常选款。请只上传你有权用于内部参考的图片。";
     }
     return "支持 PNG／JPG／WEBP，可一次多选。手机大图会自动压缩为长边最多1800像素的上传副本，原文件请自己保留。上传、移除都会自动记录备份。";
+  }
+
+  function assetBoxKeyForCategory(category) {
+    return ASSET_BOX_BY_CATEGORY[category] || "";
+  }
+
+  function saveOpenAssetBoxes() {
+    try { localStorage.setItem(ASSET_BOX_OPEN_KEY, JSON.stringify(Array.from(openAssetBoxes))); } catch (_) {}
+  }
+
+  function applyAssetBoxState(section, key) {
+    if (!section || !key) return;
+    const isOpen = openAssetBoxes.has(key);
+    section.classList.toggle("is-open", isOpen);
+    section.classList.toggle("is-collapsed", !isOpen);
+    const toggle = section.querySelector("[data-toggle-box]");
+    if (toggle) toggle.setAttribute("aria-expanded", String(isOpen));
+    const indicator = section.querySelector(".zx-collapse-indicator");
+    if (indicator) indicator.textContent = isOpen ? "收起" : "展开";
+  }
+
+  function setAssetBoxOpen(key, isOpen, root = document) {
+    if (!key) return;
+    if (isOpen) openAssetBoxes.add(key); else openAssetBoxes.delete(key);
+    saveOpenAssetBoxes();
+    (root || document).querySelectorAll(`[data-look-box="${key}"]`).forEach(section => applyAssetBoxState(section, key));
+  }
+
+  function toggleAssetBox(key, section) {
+    setAssetBoxOpen(key, !openAssetBoxes.has(key), section ? section.parentElement || document : document);
   }
 
   function formatBytes(n) {
@@ -560,13 +604,14 @@
         ${LOOK_SLOTS.map(s => {
           const boxDocs = docs.filter(d => d.category === s.category).slice().reverse();
           const chosen = docs.find(d => d.id === selection[s.key] && d.category === s.category);
-          return `<section class="zx-look-box ${chosen?"chosen":""}" data-look-box="${s.key}">
-            <div class="zx-look-box-head">
+          const isOpen = openAssetBoxes.has(s.key);
+          return `<section class="zx-look-box ${chosen?"chosen":""} ${isOpen?"is-open":"is-collapsed"}" data-look-box="${s.key}">
+            <div class="zx-look-box-head zx-collapse-toggle" role="button" tabindex="0" data-toggle-box="${s.key}" aria-expanded="${isOpen}">
               <span class="zx-look-big-step">${s.step}</span>
               <div class="zx-look-box-copy"><div class="zx-look-box-kicker">第 ${s.step} 个框 · 共 4 个</div><h3>${s.label}</h3><p>${safeText(s.desc)}${chosen?" · 已选 <strong>"+safeText(chosen.label)+"</strong>":" · 尚未选择"}</p></div>
-              <span class="zx-slot-count">${boxDocs.length} 件合格候选</span>
+              <span class="zx-box-meta"><span class="zx-slot-count">${boxDocs.length} 件合格候选</span><span class="zx-collapse-indicator">${isOpen?"收起":"展开"}</span></span>
             </div>
-            ${boxDocs.length ? `<div class="zx-asset-grid zx-look-grid">
+            <div class="zx-look-box-body">${boxDocs.length ? `<div class="zx-asset-grid zx-look-grid">
               ${boxDocs.map(d => {
                 const isChosen = selection[s.key] === d.id;
                 return `<article class="zx-asset-card ${isChosen?"look-selected":""}" data-asset-card="${safeText(d.id)}">
@@ -578,16 +623,16 @@
                   </div>
                 </article>`;
               }).join("")}
-            </div>` : `<div class="zx-look-box-empty"><strong>这个框暂时没有合格候选图</strong>${s.key==="bottom"?"原有 B01～B09 因不是干净裤装单品、或是其他模特上身并带水印，已自动停用。请在上方选择“裤子”类别上传干净单品图，合格后继续编号 B10 起。":"请在上方上传类别选择“"+s.label+"”，再上传清晰单品图；不合格的图片会自动停用。"}</div>`}
+            </div>` : `<div class="zx-look-box-empty"><strong>这个框暂时没有合格候选图</strong>${s.key==="bottom"?"原有 B01～B09 因不是干净裤装单品、或是其他模特上身并带水印，已自动停用。请在上方选择“裤子”类别上传干净单品图，合格后继续编号 B10 起。":"请在上方上传类别选择“"+s.label+"”，再上传清晰单品图；不合格的图片会自动停用。"}</div>`}</div>
           </section>`;
         }).join("")}
-        <section class="zx-look-box zx-base-model-box ${chosenModel?"chosen":""}" data-look-box="base_model">
-          <div class="zx-look-box-head">
+        <section class="zx-look-box zx-base-model-box ${chosenModel?"chosen":""} ${openAssetBoxes.has("base_model")?"is-open":"is-collapsed"}" data-look-box="base_model">
+          <div class="zx-look-box-head zx-collapse-toggle" role="button" tabindex="0" data-toggle-box="base_model" aria-expanded="${openAssetBoxes.has("base_model")}">
             <span class="zx-look-big-step">M</span>
             <div class="zx-look-box-copy"><div class="zx-look-box-kicker">第三步 · 人物基础素材</div><h3>基础模特（穿衣前）</h3><p>这里是还没有换上目标服装的数字人底图，用来确定脸、发型、年龄感和体型；它属于第三步素材，不属于第四步成衣结果。${chosenModel?" 当前基础模特：<strong>"+safeText(chosenModel.label)+"</strong>":" 当前尚未选定。"}</p></div>
-            <span class="zx-slot-count">${baseModelDocs.length} 张基础底图</span>
+            <span class="zx-box-meta"><span class="zx-slot-count">${baseModelDocs.length} 张基础底图</span><span class="zx-collapse-indicator">${openAssetBoxes.has("base_model")?"收起":"展开"}</span></span>
           </div>
-          ${baseModelDocs.length ? `<div class="zx-asset-grid zx-look-grid">
+          <div class="zx-look-box-body">${baseModelDocs.length ? `<div class="zx-asset-grid zx-look-grid">
             ${baseModelDocs.map(d => {
               const isChosen = selection.model === d.id;
               return `<article class="zx-asset-card ${isChosen?"look-selected":""}" data-asset-card="${safeText(d.id)}">
@@ -599,19 +644,19 @@
                 </div>
               </article>`;
             }).join("")}
-          </div>` : `<div class="zx-look-box-empty"><strong>还没有基础模特底图</strong>未穿衣的数字人底图上传后会放在这里，与外套、打底、裤子、鞋子一起作为第三步的原始素材。</div>`}
+          </div>` : `<div class="zx-look-box-empty"><strong>还没有基础模特底图</strong>未穿衣的数字人底图上传后会放在这里，与外套、打底、裤子、鞋子一起作为第三步的原始素材。</div>`}</div>
         </section>
-        <section class="zx-look-box zx-bad-example-box" data-look-box="bad_example">
-          <div class="zx-look-box-head">
+        <section class="zx-look-box zx-bad-example-box ${openAssetBoxes.has("bad_example")?"is-open":"is-collapsed"}" data-look-box="bad_example">
+          <div class="zx-look-box-head zx-collapse-toggle" role="button" tabindex="0" data-toggle-box="bad_example" aria-expanded="${openAssetBoxes.has("bad_example")}">
             <span class="zx-look-big-step">反</span>
             <div class="zx-look-box-copy">
               <div class="zx-look-box-kicker">第三步 · 避坑素材</div>
               <h3>反面教材</h3>
               <p>集中保存错误穿搭、显胖显老、比例失衡或用力过猛等反例，供脚本拆解和避坑对比使用。此分类自动编号为 <strong>F01、F02…</strong>，不会进入正常整套选款。</p>
             </div>
-            <span class="zx-slot-count">${badExampleDocs.length} 张反面教材</span>
+            <span class="zx-box-meta"><span class="zx-slot-count">${badExampleDocs.length} 张反面教材</span><span class="zx-collapse-indicator">${openAssetBoxes.has("bad_example")?"收起":"展开"}</span></span>
           </div>
-          ${badExampleDocs.length ? `<div class="zx-asset-grid zx-look-grid">
+          <div class="zx-look-box-body">${badExampleDocs.length ? `<div class="zx-asset-grid zx-look-grid">
             ${badExampleDocs.map(d => `<article class="zx-asset-card" data-asset-card="${safeText(d.id)}">
               <div class="zx-asset-thumb" data-doc-id="${safeText(d.id)}"><span>正在读取完整预览…</span><span class="zx-asset-local">反面教材</span></div>
               <div class="zx-asset-info">
@@ -620,7 +665,7 @@
                 <div class="zx-asset-actions"><a class="zx-mini-btn good zx-hidden" data-download="${safeText(d.id)}" download="${safeText(d.filename || "反面教材")}">下载</a><button type="button" class="zx-mini-btn" data-retire-doc="${safeText(d.id)}">移除</button></div>
               </div>
             </article>`).join("")}
-          </div>` : `<div class="zx-look-box-empty"><strong>还没有反面教材图片</strong>在上方“素材类别”中选择“反面教材”，再点击“选择图片”，可一次选中多张批量上传。</div>`}
+          </div>` : `<div class="zx-look-box-empty"><strong>还没有反面教材图片</strong>在上方“素材类别”中选择“反面教材”，再点击“选择图片”，可一次选中多张批量上传。</div>`}</div>
         </section>
       </div>`;
     const note = main.querySelector(".note");
@@ -633,6 +678,7 @@
       labelEl.placeholder = "上传后自动编号，无需填写";
       const uploadNote = document.getElementById("zxAssetUploadNote");
       if (uploadNote) uploadNote.textContent = assetUploadNote(categoryEl.value);
+      setAssetBoxOpen(assetBoxKeyForCategory(categoryEl.value), true, section);
     });
     document.getElementById("zxAssetPick").addEventListener("click", () => document.getElementById("zxAssetFile").click());
     document.getElementById("zxAssetFile").addEventListener("change", event => {
@@ -641,6 +687,15 @@
     });
     section.querySelectorAll("[data-pick-asset]").forEach(btn => btn.addEventListener("click", () => selectLookAsset(btn.dataset.pickAsset, btn.dataset.pickSlot)));
     section.querySelectorAll("[data-retire-doc]").forEach(btn => btn.addEventListener("click", () => retireDocument(btn.dataset.retireDoc)));
+    section.querySelectorAll("[data-toggle-box]").forEach(btn => {
+      btn.addEventListener("click", () => toggleAssetBox(btn.dataset.toggleBox, section));
+      btn.addEventListener("keydown", event => {
+        if (event.key === "Enter" || event.key === " ") {
+          event.preventDefault();
+          toggleAssetBox(btn.dataset.toggleBox, section);
+        }
+      });
+    });
     hydrateAssetThumbnails(section);
   }
 
@@ -860,6 +915,7 @@
       }
     } finally {
       assetUploading = false;
+      if (ok) setAssetBoxOpen(assetBoxKeyForCategory(assetDraft.category), true, document);
       assetDraft.label = "";
       renderAssetPanel();
       renderGeneratedPanel();
