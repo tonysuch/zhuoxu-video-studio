@@ -751,6 +751,7 @@
       const chosen = chosenResult && chosenPlanKey === key ? chosenResult : null;
       const boxKey = "plan_" + key;
       const isOpen = openAssetBoxes.has(boxKey);
+      const needsModel = isB && !selectedModel;
       const currentBanner = chosen ? `<div class="zx-generated-current">
           <span class="zx-look-big-step">${key}</span>
           <div><strong>当前成片用图：${safeText(plan.name)} · ${safeText(chosen.label || chosen.filename)}</strong><small>${isB && chosen.boundModelLabel ? "绑定基础模特：" + safeText(chosen.boundModelLabel) + " · " : ""}由 ${safeText(chosen.uploadedBy || "同事")} 上传 · ${safeText(formatTime(chosen.created_at))} · 每次改选都会保留历史备份</small></div>
@@ -791,7 +792,7 @@
           ${binding}
           <div class="zx-plan-upload">
             <div class="zx-plan-upload-copy"><strong>上传${safeText(plan.name)}候选图</strong><small>${uploadHint}</small></div>
-            <button type="button" class="zx-online-btn primary" id="zxPlan${key}Pick" ${(busy || (isB && !selectedModel)) ? "disabled" : ""}>${generatedUploading && generatedUploadingPlan === key ? "正在上传…" : "选择图片上传"}</button>
+            <button type="button" class="zx-online-btn primary" id="zxPlan${key}Pick" ${busy ? "disabled" : ""}>${generatedUploading && generatedUploadingPlan === key ? "正在上传…" : needsModel ? "去第三步选定基础模特" : "选择图片上传"}</button>
             <input type="file" id="zxPlan${key}File" accept="image/png,image/jpeg,image/webp" multiple hidden>
             <div class="zx-plan-status" id="zxPlan${key}Status"></div>
           </div>
@@ -827,7 +828,15 @@
           const latestDocs = activeDocuments();
           const model = latestDocs.find(d => d.id === ((latestState.selection || {}).model || "") && d.category === "base_model");
           if (!model) {
-            toastOnline("请先到第三步选定你自己的基础模特，再上传方案B。");
+            setAssetBoxOpen("base_model", true, document);
+            state.current = 2;
+            saveState();
+            render();
+            toastOnline("已带你到第三步：请在“基础模特（穿衣前）”中选定你自己的模特，再回第四步上传方案B。");
+            requestAnimationFrame(() => {
+              const box = document.querySelector('[data-look-box="base_model"]');
+              if (box) box.scrollIntoView({ behavior: "smooth", block: "center" });
+            });
             return;
           }
           const confirmed = confirm("上传方案B前请确认：\n\n接下来上传的每一张反面穿衣效果图，都必须是基于你自己的基础模特「" + (model.label || model.filename) + "」生成的，不能使用第三步“人物参考”里的其他人物形象。\n\n确认后继续选择图片。");
